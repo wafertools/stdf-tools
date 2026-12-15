@@ -183,7 +183,7 @@ function select(id) {
 
   const tabs = el('div', { role: 'tablist' });
   const body = el('div');
-  const views = { Issues: () => issuesView(res), Records: () => recordsView(id, res), 'Original file': () => originalView(file) };
+  const views = { Issues: () => issuesView(res), Records: () => recordsView(id, res), Report: () => reportView(id, res), 'Original file': () => originalView(file) };
   const open = (name) => {
     [...tabs.children].forEach((t) => t.setAttribute('aria-selected', String(t.textContent === name)));
     body.textContent = '';
@@ -220,6 +220,36 @@ function issuesView(res) {
   wrap.append(el('div', { class: 'filters' }, sev, q, count),
     el('table', {}, el('thead', {}, el('tr', {}, ...['Severity', 'At', 'Record · field', 'Spec', 'Problem', 'Action'].map((h) => el('th', {}, h)))), tb));
   draw();
+  return wrap;
+}
+
+function reportView(id, res) {
+  const wrap = el('div');
+  const pre = el('pre');
+  pre.tabIndex = 0;
+  const kind = el('select', { 'aria-label': 'Report format' }, el('option', { value: 'text' }, 'Text'), el('option', { value: 'json' }, 'JSON'));
+  const status = el('span', { class: 'dim', role: 'status' });
+  const cache = {};
+  const get = async () => {
+    if (kind.value === 'json') return (cache.json ??= JSON.stringify(res.report, null, 2));
+    return (cache.text ??= (await ask({ type: 'text', id })).text);
+  };
+  const show = async () => { status.textContent = ''; pre.textContent = await get(); };
+  const copy = el('button', { type: 'button', onclick: async () => {
+    try {
+      await navigator.clipboard.writeText(await get());
+      status.textContent = 'Copied.';
+    } catch {
+      const r = document.createRange();
+      r.selectNodeContents(pre);
+      getSelection().removeAllRanges();
+      getSelection().addRange(r);
+      status.textContent = 'Selected. Press Ctrl+C (or Cmd+C) to copy.';
+    }
+  } }, 'Copy');
+  kind.onchange = show;
+  wrap.append(el('div', { class: 'pager' }, kind, copy, status), pre);
+  show();
   return wrap;
 }
 
