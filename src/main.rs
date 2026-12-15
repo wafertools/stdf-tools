@@ -16,6 +16,7 @@ usage: stdf-repair INPUT... [-o OUTPUT|DIR] [options]
       --dry-run         report only; write no repaired file
       --no-atr          do not add an Audit Trail Record when something was changed
       --no-synthesise   do not create missing FAR/MIR/PCR/MRR or PIR/PRR, WIR/WRR partners
+      --drop-unclosed-parts  drop a part that has no PRR instead of closing it with a placeholder PRR
       --drop-unknown    drop records of a type the spec does not define
   -j, --jobs N          files repaired at once (default: all cores)
   -q, --quiet           print only the summary line per file
@@ -34,6 +35,7 @@ struct Args {
     atr: bool,
     synthesise: bool,
     drop_unknown: bool,
+    drop_unclosed: bool,
     jobs: usize,
     quiet: bool,
 }
@@ -50,6 +52,7 @@ fn parse_args() -> Result<Args, String> {
         atr: true,
         synthesise: true,
         drop_unknown: false,
+        drop_unclosed: false,
         jobs: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
         quiet: false,
     };
@@ -80,6 +83,7 @@ fn parse_args() -> Result<Args, String> {
             "--no-atr" => a.atr = false,
             "--no-synthesise" => a.synthesise = false,
             "--drop-unknown" => a.drop_unknown = true,
+            "--drop-unclosed-parts" => a.drop_unclosed = true,
             "-j" | "--jobs" => a.jobs = val("--jobs")?.parse::<usize>().map_err(|e| e.to_string())?.max(1),
             "-q" | "--quiet" => a.quiet = true,
             f if f.starts_with('-') && f.len() > 1 => return Err(format!("unknown option {f}")),
@@ -139,6 +143,7 @@ fn run_one(a: &Args, input: &Path) -> (i32, String, String) {
     let opts = Options {
         synthesise: a.synthesise,
         drop_unknown: a.drop_unknown,
+        drop_unclosed_parts: a.drop_unclosed,
         to: a.to,
         audit_time: if a.atr { Some(now()) } else { None },
         ..Options::default()

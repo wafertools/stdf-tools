@@ -151,3 +151,17 @@ fn not_stdf_at_all_is_unrecoverable() {
     assert!(out.is_none());
     assert_eq!(rep.exit_code(), 2);
 }
+
+#[test]
+fn unclosed_part_can_be_dropped_instead_of_closed() {
+    use stdf_repair::{repair_bytes, Format};
+    let recs = common::valid_records(common::E::Le);
+    // Remove the first PRR (the 6th record: FAR MIR WCR WIR PIR PTR PTR PRR).
+    let prr = recs.iter().position(|r| r[2] == 5 && r[3] == 20).unwrap();
+    let data: Vec<u8> = recs.iter().enumerate().filter(|(i, _)| *i != prr).flat_map(|(_, r)| r.clone()).collect();
+    let keep = repair_bytes("t", &data, Some(Format::Stdf), &Options::default());
+    assert!(keep.report.issues.iter().any(|i| i.rec == "PRR" && i.problem.contains("never closed")));
+    let drop = repair_bytes("t", &data, Some(Format::Stdf), &Options { drop_unclosed_parts: true, ..Options::default() });
+    assert!(drop.report.issues.iter().any(|i| i.rec == "PIR" && i.action == stdf_repair::report::Action::Dropped));
+    assert!(drop.output.unwrap().len() < keep.output.unwrap().len());
+}

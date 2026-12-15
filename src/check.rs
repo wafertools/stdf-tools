@@ -205,6 +205,8 @@ pub struct Options {
     pub synthesise: bool,
     /// Drop records whose type the spec does not define.
     pub drop_unknown: bool,
+    /// A part whose PIR has no PRR: drop its records instead of closing it with a placeholder PRR.
+    pub drop_unclosed_parts: bool,
     /// Write an Audit Trail Record when anything was changed. The value is MOD_TIM.
     pub audit_time: Option<u32>,
     pub tool_name: String,
@@ -214,7 +216,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { synthesise: true, drop_unknown: false, audit_time: None, tool_name: format!("stdf-repair {}", env!("CARGO_PKG_VERSION")), to: None }
+        Options { synthesise: true, drop_unknown: false, drop_unclosed_parts: false, audit_time: None, tool_name: format!("stdf-repair {}", env!("CARGO_PKG_VERSION")), to: None }
     }
 }
 
@@ -449,10 +451,19 @@ fn pair_parts(recs: &mut Vec<Rec>, opts: &Options, rep: &mut Report) {
     let mut orphan: HashMap<(u64, u64), usize> = HashMap::new();
     let mut out: Vec<Rec> = Vec::with_capacity(recs.len());
     for r in recs.drain(..) {
+        // Parts cannot stay open past the end of their wafer, or into the summary records (STDF V4 p.14).
+        if matches!(r.name().as_str(), "WIR" | "WRR" | "TSR" | "PCR" | "HBR" | "SBR" | "MRR") && !open.is_empty() {
+            let mut left: Vec<_> = open.drain().map(|(k, _)| k).collect();
+            left.sort();
+            for k in left {
+                orphan.remove(&k);
+                close_part(k, &mut out, opts, rep, "the PIR is never closed by a PRR before the wafer or the summary records");
+            }
+        }
         if r.is("PIR") {
             let k = site_key(&r);
             if open.remove(&k).is_some() {
-                out.push(closing_prr(k, rep, "a new PIR for the same head and site starts while the previous part has no PRR"));
+                close_part(k, &mut out, opts, rep, "a new PIR for the same head and site starts while the previous part has no PRR");
             }
             orphan.remove(&k);
             open.insert(k, r.at);
@@ -485,12 +496,39 @@ fn pair_parts(recs: &mut Vec<Rec>, opts: &Options, rep: &mut Report) {
     let mut left: Vec<_> = open.into_keys().collect();
     left.sort();
     for k in left {
-        out.push(closing_prr(k, rep, "the PIR is never closed by a PRR"));
+        close_part(k, &mut out, opts, rep, "the PIR is never closed by a PRR");
     }
     for (k, _) in orphan {
         rep.add(Severity::Warning, None, "-", None, "STDF V4 p.45, p.51, p.55", format!("test records for head {} site {} are outside any PIR/PRR pair and no PRR follows", k.0, k.1), Action::Kept, None);
     }
+    out.retain(|r| !r.dead);
     *recs = out;
+}
+
+/// Close a part that has no PRR: add a PRR that says so, or (with `drop_unclosed_parts`) drop the part's records.
+fn close_part(k: (u64, u64), out: &mut Vec<Rec>, opts: &Options, rep: &mut Report, why: &str) {
+    if !opts.drop_unclosed_parts {
+        out.push(closing_prr(k, rep, why));
+        return;
+    }
+    let Some(start) = out.iter().rposition(|r| r.is("PIR") && site_key(r) == k) else { return };
+    let mut n = 0;
+    for r in out[start..].iter_mut() {
+        if !r.dead && matches!(r.name().as_str(), "PIR" | "PTR" | "MPR" | "FTR") && site_key(r) == k {
+            r.dead = true;
+            n += 1;
+        }
+    }
+    rep.add(
+        Severity::Error,
+        None,
+        "PIR",
+        None,
+        "STDF V4 p.40-42",
+        format!("head {} site {}: {why}", k.0, k.1),
+        Action::Dropped,
+        Some(format!("the part's {n} record(s) were removed because it has no PRR and so no bin result")),
+    );
 }
 
 fn closing_prr(k: (u64, u64), rep: &mut Report, why: &str) -> Rec {

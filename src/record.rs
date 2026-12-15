@@ -68,6 +68,8 @@ pub struct Rec {
     pub synthesised: bool,
     /// A value in the record was changed, defaulted or dropped.
     pub repaired: bool,
+    /// Marked for removal by a repair step; removed before the file is written.
+    pub dead: bool,
 }
 
 impl Rec {
@@ -122,6 +124,7 @@ impl Rec {
             at: 0,
             synthesised: true,
             repaired: false,
+            dead: false,
         };
         for i in 0..n {
             if !r.fields[i].optional() {
@@ -331,6 +334,7 @@ pub fn decode(typ: u8, sub: u8, body: &[u8], order: Order, at: u64, rep: &mut Re
             at,
             synthesised: false,
             repaired: false,
+            dead: false,
         };
     };
     let def = def.unwrap();
@@ -391,7 +395,7 @@ pub fn decode(typ: u8, sub: u8, body: &[u8], order: Order, at: u64, rep: &mut Re
         );
     }
 
-    let mut rec = Rec { typ, sub, def: Some(def), fields, vals, raw: Vec::new(), at, synthesised: false, repaired };
+    let mut rec = Rec { typ, sub, def: Some(def), fields, vals, raw: Vec::new(), at, synthesised: false, repaired, dead: false };
     fix_counts(&mut rec, order, rep);
     rec
 }

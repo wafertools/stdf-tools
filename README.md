@@ -79,6 +79,7 @@ With several inputs the exit code is the highest of them. `--dry-run` reports wi
     --no-atr          do not add an audit trail record
     --no-synthesise   do not create missing records
     --drop-unknown    drop record types the spec does not define
+    --drop-unclosed-parts  drop a part that has no PRR, instead of closing it with a placeholder PRR
 -j, --jobs N          files repaired at the same time
 -q, --quiet           one line per file
 ```
