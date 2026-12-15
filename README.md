@@ -1,15 +1,21 @@
-# stdf-repair
+# stdf-tools
 
-Repairs incomplete or invalid STDF and ATDF test data files and writes a report of what was wrong. It can also convert
-between the two formats.
+Tools for STDF and ATDF test data files: inspect a file, repair incomplete or invalid ones with a report of what was wrong,
+and convert between the two formats. The program was first released as `stdf-repair`; that command still works and is the
+same program.
 
-Use it in your browser at <https://wafertools.github.io/stdf-repair/>: files are read on your computer and are never
+```
+stdf-tools inspect in.stdf
+stdf-tools repair in.stdf -o out.stdf
+```
+
+Use it in your browser at <https://wafertools.github.io/stdf-tools/>: files are read on your computer and are never
 uploaded. See [In the browser](#in-the-browser).
 
 ```
-stdf-repair in.stdf -o out.stdf --report report.txt
-stdf-repair lot1.stdf lot2.atdf.gz -o fixed/ -j 8
-stdf-repair in.atdf --to stdf -o out.stdf
+stdf-tools in.stdf -o out.stdf --report report.txt
+stdf-tools lot1.stdf lot2.atdf.gz -o fixed/ -j 8
+stdf-tools in.atdf --to stdf -o out.stdf
 ```
 
 Every check, default and repair follows a section of the specifications. The report names that section for each defect,
@@ -88,6 +94,26 @@ With several inputs the exit code is the highest of them. `--dry-run` reports wi
 ```
 
 Input may be gzip or bzip2 compressed (recognised from content).
+
+## Inspecting a file
+
+`stdf-tools inspect` reads a file and prints a summary. It writes nothing.
+
+```
+stdf-tools inspect lot1.stdf
+stdf-tools inspect lot1.stdf lot2.atdf.gz --json
+```
+
+The summary gives the format, byte order and size; whether the file is clean, repairable or unrecoverable, with the most
+common defects and their spec sections; the lot, part type, job, tester and times; counts of each record type; parts,
+good and failed, on how many heads and sites; a table of wafers; the hard and soft bins with their names; and how many
+tests have limits and units.
+
+Counts are measured from the records in the file. Where the file also states a count (the PCR for the lot, the WRR for a
+wafer), both are shown and a difference is marked. The health line comes from the same checks as the repair, so the two
+always agree. An input that holds several files joined end to end gets one summary for each file.
+
+The exit code is the repair's: 0 clean, 1 repairable, 2 not readable. `--json` prints one object per input.
 
 ## Several files in one
 

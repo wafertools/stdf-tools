@@ -1,0 +1,94 @@
+//! The read-only summary: it agrees with the repair on every example, measures from the input, and flags a stated count
+//! that differs from the parts in the file.
+
+use std::path::PathBuf;
+use stdf_tools::check::Options;
+use stdf_tools::{decompress, repair_bytes, summary::summarise_bytes};
+
+fn inputs() -> Vec<PathBuf> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/input");
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn agrees_with_the_repair_on_every_example() {
+    for p in inputs() {
+        let data = decompress(std::fs::read(&p).unwrap()).unwrap();
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        let rep = repair_bytes(&name, &data, None, &Options::default()).report;
+        let s = summarise_bytes(&name, &data, None, None);
+        assert_eq!(s.exit_code, rep.exit_code(), "{name}: exit code");
+        assert_eq!(s.fatal, rep.fatal, "{name}: fatal");
+        if s.fatal.is_none() {
+            let records: u64 = s.files.iter().map(|f| f.records).sum();
+            assert_eq!(records, rep.records_read, "{name}: records read");
+        }
+    }
+}
+
+#[test]
+fn a_clean_file_is_clean_and_counts_its_parts() {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/input/valid.stdf");
+    let data = std::fs::read(p).unwrap();
+    let s = summarise_bytes("valid.stdf", &data, None, None);
+    assert_eq!(s.exit_code, 0);
+    assert_eq!(s.files.len(), 1);
+    let f = &s.files[0];
+    assert_eq!((f.parts, f.passed, f.failed), (2, 2, 0));
+    assert_eq!(f.stated_parts, Some(2));
+    assert!(!f.parts_differ() && !f.good_differs());
+    assert_eq!(f.wafers.len(), 1);
+    assert_eq!((f.wafers[0].parts, f.wafers[0].stated_parts), (2, Some(2)));
+}
+
+#[test]
+fn a_stated_count_that_differs_is_flagged() {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/input/valid.stdf");
+    let mut data = std::fs::read(p).unwrap();
+    // PCR is record type 1, subtype 30: a four-byte header, then HEAD_NUM, SITE_NUM, PART_CNT (U4, little-endian).
+    let at = (0..data.len() - 4).find(|&i| data[i + 2] == 1 && data[i + 3] == 30).expect("a PCR");
+    data[at + 4 + 2] = 9;
+    let s = summarise_bytes("patched.stdf", &data, None, None);
+    let f = &s.files[0];
+    assert_eq!(f.stated_parts, Some(9));
+    assert_eq!(f.parts, 2, "parts are measured from the PRRs, not taken from the PCR");
+    assert!(f.parts_differ());
+}
+
+#[test]
+fn several_files_joined_give_several_summaries() {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/input/two_files_in_one.stdf");
+    let s = summarise_bytes("two.stdf", &std::fs::read(p).unwrap(), None, None);
+    assert!(s.files.len() >= 2);
+}
+
+#[test]
+fn json_is_balanced_and_names_its_keys() {
+    for p in inputs() {
+        let data = decompress(std::fs::read(&p).unwrap()).unwrap();
+        let j = summarise_bytes("x", &data, None, None).to_json();
+        let (mut depth, mut in_str, mut esc) = (0i32, false, false);
+        for c in j.chars() {
+            if in_str {
+                match (esc, c) {
+                    (true, _) => esc = false,
+                    (false, '\\') => esc = true,
+                    (false, '"') => in_str = false,
+                    _ => {}
+                }
+            } else {
+                match c {
+                    '"' => in_str = true,
+                    '{' | '[' => depth += 1,
+                    '}' | ']' => depth -= 1,
+                    _ => {}
+                }
+            }
+            assert!(depth >= 0, "{}", p.display());
+        }
+        assert_eq!(depth, 0, "{}", p.display());
+        assert!(j.contains("\"exit_code\""));
+    }
+}

@@ -2,10 +2,10 @@
 
 mod common;
 use common::E;
-use stdf_repair::check::Options;
-use stdf_repair::edit::{patch, validate, values, Change, Edit};
-use stdf_repair::record::Order;
-use stdf_repair::{repair_bytes, Format};
+use stdf_tools::check::Options;
+use stdf_tools::edit::{patch, validate, values, Change, Edit};
+use stdf_tools::record::Order;
+use stdf_tools::{repair_bytes, Format};
 
 fn opts() -> Options {
     Options { audit_time: None, ..Options::default() }

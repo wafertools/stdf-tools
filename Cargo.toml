@@ -1,8 +1,8 @@
 [package]
-name = "stdf-repair"
-version = "0.1.0"
+name = "stdf-tools"
+version = "0.2.0"
 edition = "2021"
-description = "Repairs incomplete or invalid STDF and ATDF test data files and reports what was wrong, with a spec reference for every check"
+description = "Tools for STDF and ATDF test data files: inspect, repair and convert, with a spec reference for every check"
 license = "MIT"
 rust-version = "1.75"
 
@@ -13,13 +13,19 @@ cli = []
 wasm = ["dep:wasm-bindgen", "dep:console_error_panic_hook"]
 
 [lib]
-name = "stdf_repair"
+name = "stdf_tools"
 path = "src/lib.rs"
 crate-type = ["cdylib", "rlib"]
 
 [[bin]]
-name = "stdf-repair"
+name = "stdf-tools"
 path = "src/main.rs"
+required-features = ["cli"]
+
+# The earlier name of the program, kept so existing scripts keep working. It behaves exactly like `stdf-tools`.
+[[bin]]
+name = "stdf-repair"
+path = "src/bin/stdf-repair.rs"
 required-features = ["cli"]
 
 [dependencies]

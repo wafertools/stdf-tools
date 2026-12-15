@@ -1,4 +1,4 @@
-stdf-repair report: input/two_files_in_one.stdf (STDF)
+stdf-tools report: input/two_files_in_one.stdf (STDF)
 ============================================================
 records read 41   written 42   repaired 0   dropped 0   synthesised 1
 issues: 1 error, 0 warning, 2 info

@@ -1,4 +1,4 @@
-stdf-repair report: input/atdf_no_MIR.atdf (ATDF)
+stdf-tools report: input/atdf_no_MIR.atdf (ATDF)
 ============================================================
 records read 16   written 17   repaired 0   dropped 0   synthesised 1
 issues: 1 error, 0 warning, 0 info

@@ -1,4 +1,4 @@
-stdf-repair report: input/bad_bin.stdf (STDF)
+stdf-tools report: input/bad_bin.stdf (STDF)
 ============================================================
 records read 14   written 14   repaired 0   dropped 0   synthesised 0
 issues: 1 error, 0 warning, 0 info

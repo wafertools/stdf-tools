@@ -127,7 +127,7 @@ $('zip').addEventListener('click', async () => {
     files.push({ name: unique(used, stem(file.name) + '.report.txt'), bytes: new TextEncoder().encode(text) });
   }
   $('busy').hidden = true;
-  save(zip(files), 'stdf-repair-results.zip');
+  save(zip(files), 'stdf-tools-results.zip');
 });
 
 function stem(name) { return name.replace(/\.(gz|bz2)$/i, '').replace(/\.(stdf|atdf|std|atd)$/i, ''); }

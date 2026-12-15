@@ -218,7 +218,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { synthesise: true, drop_unknown: false, drop_unclosed_parts: false, audit_time: None, tool_name: format!("stdf-repair {}", env!("CARGO_PKG_VERSION")), to: None, fold_runs: true }
+        Options { synthesise: true, drop_unknown: false, drop_unclosed_parts: false, audit_time: None, tool_name: format!("stdf-tools {}", env!("CARGO_PKG_VERSION")), to: None, fold_runs: true }
     }
 }
 

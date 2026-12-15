@@ -1,4 +1,4 @@
-stdf-repair report: input/atdf_bad_time.atdf (ATDF)
+stdf-tools report: input/atdf_bad_time.atdf (ATDF)
 ============================================================
 records read 17   written 17   repaired 1   dropped 0   synthesised 0
 issues: 1 error, 1 warning, 0 info

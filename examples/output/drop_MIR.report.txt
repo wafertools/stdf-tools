@@ -1,4 +1,4 @@
-stdf-repair report: input/drop_MIR.stdf (STDF)
+stdf-tools report: input/drop_MIR.stdf (STDF)
 ============================================================
 records read 13   written 14   repaired 0   dropped 0   synthesised 1
 issues: 1 error, 0 warning, 0 info

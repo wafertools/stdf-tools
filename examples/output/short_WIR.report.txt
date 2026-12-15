@@ -1,4 +1,4 @@
-stdf-repair report: input/short_WIR.stdf (STDF)
+stdf-tools report: input/short_WIR.stdf (STDF)
 ============================================================
 records read 14   written 14   repaired 1   dropped 0   synthesised 0
 issues: 0 error, 2 warning, 0 info

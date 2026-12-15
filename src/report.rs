@@ -163,7 +163,7 @@ impl Report {
 
     pub fn to_text(&self) -> String {
         let mut o = String::new();
-        let _ = writeln!(o, "stdf-repair report: {} ({})", self.file, self.format);
+        let _ = writeln!(o, "stdf-tools report: {} ({})", self.file, self.format);
         let _ = writeln!(o, "{}", "=".repeat(60));
         if let Some(f) = &self.fatal {
             let _ = writeln!(o, "UNRECOVERABLE: {f}");

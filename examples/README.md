@@ -18,7 +18,7 @@ The audit trail record that the tool normally adds to a changed file (`--no-atr`
 ## How to run one
 
 ```bash
-cd ~/projects/wafertools/stdf-repair && cargo build --release && ~/.cache/cargo-target/release/stdf-repair examples/input/drop_MIR.stdf -o /tmp/fixed.stdf
+cd ~/projects/wafertools/stdf-repair && cargo build --release && ~/.cache/cargo-target/release/stdf-tools examples/input/drop_MIR.stdf -o /tmp/fixed.stdf
 ```
 
 The exit code is 0 for a clean file, 1 for a repaired file and 2 when nothing could be recovered.
@@ -46,7 +46,7 @@ Each line of the table is one defect: where it is (byte offset in an STDF file, 
 
 **What the tool does:** Exit code 0, no issues; the output is the same bytes as the input.
 
-Command: `stdf-repair input/valid.stdf`  
+Command: `stdf-tools input/valid.stdf`  
 Exit code: 0  
 Result: `clean - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 0 warning`
 
@@ -60,7 +60,7 @@ Result: `clean - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error,
 
 **What the tool does:** The byte order is worked out from how the record headers line up, then a FAR is added.
 
-Command: `stdf-repair input/drop_FAR.stdf`  
+Command: `stdf-tools input/drop_FAR.stdf`  
 Exit code: 1  
 Result: `repaired - 13 records read, 0 repaired, 0 dropped, 1 synthesised; 1 error, 1 warning`
 
@@ -87,7 +87,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** A MIR is added. Its required fields hold placeholders: they are not data from the lot.
 
-Command: `stdf-repair input/drop_MIR.stdf`  
+Command: `stdf-tools input/drop_MIR.stdf`  
 Exit code: 1  
 Result: `repaired - 13 records read, 0 repaired, 0 dropped, 1 synthesised; 1 error, 0 warning`
 
@@ -115,7 +115,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** A WIR is added before the first record of the wafer, START_T 0 (missing).
 
-Command: `stdf-repair input/drop_WIR.stdf`  
+Command: `stdf-tools input/drop_WIR.stdf`  
 Exit code: 1  
 Result: `repaired - 13 records read, 0 repaired, 0 dropped, 1 synthesised; 1 error, 0 warning`
 
@@ -143,7 +143,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** A PIR is added in front of the part's first test record, not just before its PRR.
 
-Command: `stdf-repair input/drop_PIR1.stdf`  
+Command: `stdf-tools input/drop_PIR1.stdf`  
 Exit code: 1  
 Result: `repaired - 13 records read, 0 repaired, 0 dropped, 1 synthesised; 1 error, 0 warning`
 
@@ -169,7 +169,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** A PRR is added with the 'abnormal end' and 'no pass/fail' flags. Its HARD_BIN 0 is a placeholder, not a bin result.
 
-Command: `stdf-repair input/drop_PRR1.stdf`  
+Command: `stdf-tools input/drop_PRR1.stdf`  
 Exit code: 1  
 Result: `repaired - 13 records read, 0 repaired, 0 dropped, 1 synthesised; 1 error, 0 warning`
 
@@ -197,7 +197,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** The part is removed instead, so no placeholder bin is written. The WRR and PCR part counts are lowered by one to match.
 
-Command: `stdf-repair input/drop_PRR1.stdf --drop-unclosed-parts`  
+Command: `stdf-tools input/drop_PRR1.stdf --drop-unclosed-parts`  
 Exit code: 1  
 Result: `repaired - 13 records read, 2 repaired, 0 dropped, 0 synthesised; 1 error, 2 warning`
 
@@ -216,7 +216,7 @@ warning   175        PCR    PART_CNT   STDF V4 p.22           PART_CNT 2 counted
 
 **What the tool does:** Nothing: a test record is optional, so the file is valid and is left alone.
 
-Command: `stdf-repair input/drop_PTR1.stdf`  
+Command: `stdf-tools input/drop_PTR1.stdf`  
 Exit code: 0  
 Result: `clean - 13 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 0 warning`
 
@@ -238,7 +238,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** A WRR is added; PART_CNT is counted from the PRRs and the other counts are marked missing.
 
-Command: `stdf-repair input/drop_WRR.stdf`  
+Command: `stdf-tools input/drop_WRR.stdf`  
 Exit code: 1  
 Result: `repaired - 13 records read, 0 repaired, 0 dropped, 1 synthesised; 1 error, 0 warning`
 
@@ -266,7 +266,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** A summary PCR is added (head 255, site 255) with PART_CNT counted from the PRRs.
 
-Command: `stdf-repair input/drop_PCR.stdf`  
+Command: `stdf-tools input/drop_PCR.stdf`  
 Exit code: 1  
 Result: `repaired - 13 records read, 0 repaired, 0 dropped, 1 synthesised; 1 error, 0 warning`
 
@@ -294,7 +294,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** An MRR is added at the end with FINISH_T 0 (missing).
 
-Command: `stdf-repair input/drop_MRR.stdf`  
+Command: `stdf-tools input/drop_MRR.stdf`  
 Exit code: 1  
 Result: `repaired - 13 records read, 0 repaired, 0 dropped, 1 synthesised; 1 error, 0 warning`
 
@@ -324,7 +324,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** A warning. The value is kept: the tool does not guess what it should be.
 
-Command: `stdf-repair input/bad_MODE_COD.stdf`  
+Command: `stdf-tools input/bad_MODE_COD.stdf`  
 Exit code: 1  
 Result: `repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 1 warning`
 
@@ -352,7 +352,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** A warning; the byte order is taken from the record header instead.
 
-Command: `stdf-repair input/bad_FAR_cpu.stdf`  
+Command: `stdf-tools input/bad_FAR_cpu.stdf`  
 Exit code: 1  
 Result: `repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 1 warning`
 
@@ -378,7 +378,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** An error: this tool reads STDF version 4 only. The file is otherwise processed.
 
-Command: `stdf-repair input/bad_FAR_ver.stdf`  
+Command: `stdf-tools input/bad_FAR_ver.stdf`  
 Exit code: 1  
 Result: `repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 1 error, 0 warning`
 
@@ -404,7 +404,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** Each missing required field is reported and filled with a placeholder.
 
-Command: `stdf-repair input/short_MIR.stdf`  
+Command: `stdf-tools input/short_MIR.stdf`  
 Exit code: 1  
 Result: `repaired - 14 records read, 1 repaired, 0 dropped, 0 synthesised; 5 error, 1 warning`
 
@@ -437,7 +437,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** START_T is set to the spec's missing time (binary 0); the optional SITE_GRP before it gets its missing value.
 
-Command: `stdf-repair input/short_WIR.stdf`  
+Command: `stdf-tools input/short_WIR.stdf`  
 Exit code: 1  
 Result: `repaired - 14 records read, 1 repaired, 0 dropped, 0 synthesised; 0 error, 2 warning`
 
@@ -466,7 +466,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** SITE_NUM gets the value 1, which the spec gives for a tester without parallel testing.
 
-Command: `stdf-repair input/short_PIR.stdf`  
+Command: `stdf-tools input/short_PIR.stdf`  
 Exit code: 1  
 Result: `repaired - 14 records read, 1 repaired, 0 dropped, 0 synthesised; 1 error, 0 warning`
 
@@ -492,7 +492,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** An error. The value is kept and reported: it is not replaced by a guess.
 
-Command: `stdf-repair input/bad_bin.stdf`  
+Command: `stdf-tools input/bad_bin.stdf`  
 Exit code: 1  
 Result: `repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 1 error, 0 warning`
 
@@ -520,7 +520,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** The result is set to 0 and the record's 'result invalid' flag is set.
 
-Command: `stdf-repair input/nan_result.stdf`  
+Command: `stdf-tools input/nan_result.stdf`  
 Exit code: 1  
 Result: `repaired - 14 records read, 1 repaired, 0 dropped, 0 synthesised; 1 error, 0 warning`
 
@@ -550,7 +550,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** Only the first is kept.
 
-Command: `stdf-repair input/two_MIR.stdf`  
+Command: `stdf-tools input/two_MIR.stdf`  
 Exit code: 1  
 Result: `repaired - 15 records read, 0 repaired, 1 dropped, 0 synthesised; 1 error, 0 warning`
 
@@ -576,7 +576,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** The junk is dropped and the reader carries on at the next record.
 
-Command: `stdf-repair input/garbage_mid.stdf`  
+Command: `stdf-tools input/garbage_mid.stdf`  
 Exit code: 1  
 Result: `repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 1 error, 0 warning`
 
@@ -602,7 +602,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** The cut record is kept as far as it goes. Everything the cut removed (closing PRR, WRR, PCR, MRR) is added.
 
-Command: `stdf-repair input/trunc_in_PRR.stdf`  
+Command: `stdf-tools input/trunc_in_PRR.stdf`  
 Exit code: 1  
 Result: `repaired - 8 records read, 0 repaired, 0 dropped, 4 synthesised; 5 error, 0 warning`
 
@@ -646,7 +646,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 **What the tool does:** Exit code 0, no issues.
 
-Command: `stdf-repair input/valid.atdf`  
+Command: `stdf-tools input/valid.atdf`  
 Exit code: 0  
 Result: `clean - 17 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 0 warning`
 
@@ -658,7 +658,7 @@ Result: `clean - 17 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error,
 
 **What the tool does:** The missing end of the file is added as for STDF.
 
-Command: `stdf-repair input/atdf_cut_short.atdf`  
+Command: `stdf-tools input/atdf_cut_short.atdf`  
 Exit code: 1  
 Result: `repaired - 14 records read, 0 repaired, 0 dropped, 1 synthesised; 2 error, 0 warning`
 
@@ -676,7 +676,7 @@ error     -          MRR    -          STDF V4 p.21           the file has no MR
 
 **What the tool does:** A MIR is added; its required fields are empty.
 
-Command: `stdf-repair input/atdf_no_MIR.atdf`  
+Command: `stdf-tools input/atdf_no_MIR.atdf`  
 Exit code: 1  
 Result: `repaired - 16 records read, 0 repaired, 0 dropped, 1 synthesised; 1 error, 0 warning`
 
@@ -693,7 +693,7 @@ error     -          MIR    -          STDF V4 p.14, p.18     the file has no MI
 
 **What the tool does:** An error; the time is treated as missing.
 
-Command: `stdf-repair input/atdf_bad_time.atdf`  
+Command: `stdf-tools input/atdf_bad_time.atdf`  
 Exit code: 1  
 Result: `repaired - 17 records read, 1 repaired, 0 dropped, 0 synthesised; 1 error, 1 warning`
 
@@ -711,7 +711,7 @@ warning   2          MIR    SETUP_T    STDF V4 p.18-20        required field is 
 
 **What the tool does:** An error; the result is treated as missing.
 
-Command: `stdf-repair input/atdf_bad_number.atdf`  
+Command: `stdf-tools input/atdf_bad_number.atdf`  
 Exit code: 1  
 Result: `repaired - 17 records read, 1 repaired, 0 dropped, 0 synthesised; 1 error, 0 warning`
 
@@ -728,7 +728,7 @@ error     6          PTR    Test Result ATDF p.2-34 to 2-37    "abc" is not a de
 
 **What the tool does:** An error; the part is written with no pass/fail indication.
 
-Command: `stdf-repair input/atdf_bad_pass_fail.atdf`  
+Command: `stdf-tools input/atdf_bad_pass_fail.atdf`  
 Exit code: 1  
 Result: `repaired - 17 records read, 1 repaired, 0 dropped, 0 synthesised; 1 error, 0 warning`
 
@@ -745,7 +745,7 @@ error     7          PRR    Pass/Fail Code ATDF p.2-30 to 2-31    "Q" is not P o
 
 **What the tool does:** Both are legal ATDF, so nothing is repaired (exit code 0). The output uses LF line ends and one line per record, and the report says so.
 
-Command: `stdf-repair input/atdf_crlf_and_continuation.atdf`  
+Command: `stdf-tools input/atdf_crlf_and_continuation.atdf`  
 Exit code: 0  
 Result: `clean - 17 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 0 warning`
 
@@ -763,7 +763,7 @@ info      6          -      -          ATDF p.1-5             1 record(s) contin
 
 **What the tool does:** Legal ATDF, so nothing is repaired (exit code 0). The output uses '|', and the report says so.
 
-Command: `stdf-repair input/atdf_other_separator.atdf`  
+Command: `stdf-tools input/atdf_other_separator.atdf`  
 Exit code: 0  
 Result: `clean - 17 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 0 warning`
 
@@ -782,7 +782,7 @@ info      1          FAR    -          ATDF p.1-4             the file uses '^' 
 
 **What the tool does:** The input is split into three files, each repaired on its own: the second gets its MRR. The pieces are written as NAME_001, NAME_002, NAME_003.
 
-Command: `stdf-repair input/two_files_in_one.stdf`  
+Command: `stdf-tools input/two_files_in_one.stdf`  
 Exit code: 1  
 Result: `repaired - 41 records read, 0 repaired, 0 dropped, 1 synthesised; 1 error, 0 warning; split into 3 files`
 
@@ -801,7 +801,7 @@ error     -          MRR    -          STDF V4 p.21           the file has no MR
 
 **What the tool does:** The input is split into two files.
 
-Command: `stdf-repair input/two_files_in_one.atdf`  
+Command: `stdf-tools input/two_files_in_one.atdf`  
 Exit code: 0  
 Result: `clean - 34 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 0 warning; split into 2 files`
 
@@ -820,7 +820,7 @@ info      18         FAR    -          STDF V4 p.14           file 2 starts here
 
 **What the tool does:** No issues; the output is the ATDF text of the same data.
 
-Command: `stdf-repair input/valid.stdf --to atdf`  
+Command: `stdf-tools input/valid.stdf --to atdf`  
 Exit code: 0  
 Result: `clean - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 0 warning`
 
@@ -832,7 +832,7 @@ Result: `clean - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error,
 
 **What the tool does:** No issues; the output is a binary STDF file.
 
-Command: `stdf-repair input/valid.atdf --to stdf`  
+Command: `stdf-tools input/valid.atdf --to stdf`  
 Exit code: 0  
 Result: `clean - 17 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 0 warning`
 

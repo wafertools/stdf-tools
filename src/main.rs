@@ -1,12 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use stdf_repair::check::Options;
-use stdf_repair::{decompress, repair_bytes, Format};
+use stdf_tools::check::Options;
+use stdf_tools::{decompress, repair_bytes, Format};
 
 const USAGE: &str = "\
-stdf-repair: repair incomplete or invalid STDF files and report what was wrong
+stdf-tools: repair incomplete or invalid STDF files and report what was wrong
 
-usage: stdf-repair INPUT... [-o OUTPUT|DIR] [options]
+usage: stdf-tools [repair] INPUT... [-o OUTPUT|DIR] [options]
+       stdf-tools inspect INPUT... [--json] [--format FMT]   read-only summary; writes nothing
 
   -o, --output PATH     repaired file (one input) or directory (several inputs)
       --report FILE     write the text report here (one input) or into DIR (several); default: print to stderr
@@ -41,7 +42,7 @@ struct Args {
     quiet: bool,
 }
 
-fn parse_args() -> Result<Args, String> {
+fn parse_args(argv: Vec<String>) -> Result<Args, String> {
     let mut a = Args {
         inputs: vec![],
         output: None,
@@ -58,7 +59,7 @@ fn parse_args() -> Result<Args, String> {
         jobs: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
         quiet: false,
     };
-    let mut it = std::env::args().skip(1);
+    let mut it = argv.into_iter();
     while let Some(s) = it.next() {
         let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
         match s.as_str() {
@@ -195,21 +196,120 @@ fn run_one(a: &Args, input: &Path) -> (i32, String, String) {
         r.records_repaired,
         r.records_dropped,
         r.records_synthesised,
-        r.count(stdf_repair::report::Severity::Error),
-        r.count(stdf_repair::report::Severity::Warning)
+        r.count(stdf_tools::report::Severity::Error),
+        r.count(stdf_tools::report::Severity::Warning)
     ) + &if out.pieces.len() > 1 { format!("; split into {} files", out.pieces.len()) } else { String::new() };
     (code, line, text)
 }
 
+const INSPECT_USAGE: &str = "\
+stdf-tools inspect: a read-only summary of STDF or ATDF files; nothing is written
+
+usage: stdf-tools inspect INPUT... [--json] [--format FMT]
+
+      --json            print the summary as JSON (one object per input, one per line)
+      --format FMT      stdf | atdf | auto (default auto: decided from content)
+  -h, --help
+
+exit status: 0 clean, 1 the file can be repaired, 2 a file could not be read";
+
+/// `stdf-tools inspect`: summarise each input without writing anything.
+fn inspect_main(args: Vec<String>) -> ExitCode {
+    let (mut inputs, mut json, mut format) = (Vec::<PathBuf>::new(), false, None);
+    let mut it = args.into_iter();
+    while let Some(s) = it.next() {
+        match s.as_str() {
+            "-h" | "--help" => {
+                println!("{INSPECT_USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            "--json" => json = true,
+            "--format" => {
+                format = match it.next().as_deref() {
+                    Some("stdf") => Some(Format::Stdf),
+                    Some("atdf") => Some(Format::Atdf),
+                    Some("auto") => None,
+                    o => {
+                        eprintln!("stdf-tools inspect: unknown format {}\n\n{INSPECT_USAGE}", o.unwrap_or("(none)"));
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            f if f.starts_with('-') && f.len() > 1 => {
+                eprintln!("stdf-tools inspect: unknown option {f}\n\n{INSPECT_USAGE}");
+                return ExitCode::from(2);
+            }
+            _ => inputs.push(s.into()),
+        }
+    }
+    if inputs.is_empty() {
+        eprintln!("stdf-tools inspect: no input file\n\n{INSPECT_USAGE}");
+        return ExitCode::from(2);
+    }
+    let mut worst = 0;
+    for p in &inputs {
+        let raw = match std::fs::read(p) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("{}: cannot read: {e}", p.display());
+                worst = 2;
+                continue;
+            }
+        };
+        let compression = if raw.starts_with(&[0x1f, 0x8b]) {
+            Some("gzip")
+        } else if raw.starts_with(b"BZh") {
+            Some("bzip2")
+        } else {
+            None
+        };
+        let data = match decompress(raw) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("{}: cannot decompress: {e}", p.display());
+                worst = 2;
+                continue;
+            }
+        };
+        let s = stdf_tools::summary::summarise_bytes(&p.display().to_string(), &data, format, compression);
+        worst = worst.max(s.exit_code);
+        if json {
+            print!("{}", s.to_json());
+        } else {
+            println!("{}", s.to_text());
+        }
+    }
+    ExitCode::from(worst as u8)
+}
+
 fn main() -> ExitCode {
-    let a = match parse_args() {
+    // Subcommands: `inspect` is new; `repair` is the original behaviour and stays the default. A file that is really
+    // called "inspect" or "repair" is taken as a file.
+    let mut argv: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(first) = argv.first().cloned() {
+        if !Path::new(&first).exists() {
+            match first.as_str() {
+                "inspect" => return inspect_main(argv.split_off(1)),
+                "repair" => {
+                    argv.remove(0);
+                    return real_main(argv);
+                }
+                _ => {}
+            }
+        }
+    }
+    real_main(argv)
+}
+
+fn real_main(argv: Vec<String>) -> ExitCode {
+    let a = match parse_args(argv) {
         Ok(a) => a,
         Err(e) => {
             if e.is_empty() {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;
             }
-            eprintln!("stdf-repair: {e}\n\n{USAGE}");
+            eprintln!("stdf-tools: {e}\n\n{USAGE}");
             return ExitCode::from(2);
         }
     };

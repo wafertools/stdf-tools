@@ -1,4 +1,4 @@
-stdf-repair report: input/drop_PRR1.stdf (STDF)
+stdf-tools report: input/drop_PRR1.stdf (STDF)
 ============================================================
 records read 13   written 11   repaired 2   dropped 0   synthesised 0
 issues: 1 error, 2 warning, 0 info

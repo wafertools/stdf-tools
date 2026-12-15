@@ -2,7 +2,7 @@
 #![cfg(feature = "wasm")]
 
 mod common;
-use stdf_repair::wasm::{repair, Repaired};
+use stdf_tools::wasm::{repair, Repaired};
 
 fn recs(r: &Repaired, edit: bool) -> serde_like::Json {
     serde_like::Json(r.records_json(0, 0, 1000, edit))

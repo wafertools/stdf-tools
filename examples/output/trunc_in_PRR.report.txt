@@ -1,4 +1,4 @@
-stdf-repair report: input/trunc_in_PRR.stdf (STDF)
+stdf-tools report: input/trunc_in_PRR.stdf (STDF)
 ============================================================
 records read 8   written 12   repaired 0   dropped 0   synthesised 4
 issues: 5 error, 0 warning, 0 info

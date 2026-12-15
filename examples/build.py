@@ -82,7 +82,7 @@ def main():
         sys.exit(b.stderr)
     target = run(["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=ROOT)
     import json
-    exe = os.path.join(json.loads(target.stdout)["target_directory"], "release", "stdf-repair")
+    exe = os.path.join(json.loads(target.stdout)["target_directory"], "release", "stdf-tools")
 
     import shutil
     shutil.rmtree("output", ignore_errors=True)
@@ -127,7 +127,7 @@ def main():
     L.append("| `output/NAME.fixed.stdf.as.atdf.txt` | The repaired STDF file shown as ATDF text, so you can read it. |\n")
     L.append("The audit trail record that the tool normally adds to a changed file (`--no-atr` leaves it out) is left out here, so the outputs are the same every time.\n")
     L.append("## How to run one\n")
-    L.append("```bash\ncd ~/projects/wafertools/stdf-repair && cargo build --release && ~/.cache/cargo-target/release/stdf-repair examples/input/drop_MIR.stdf -o /tmp/fixed.stdf\n```\n")
+    L.append("```bash\ncd ~/projects/wafertools/stdf-repair && cargo build --release && ~/.cache/cargo-target/release/stdf-tools examples/input/drop_MIR.stdf -o /tmp/fixed.stdf\n```\n")
     L.append("The exit code is 0 for a clean file, 1 for a repaired file and 2 when nothing could be recovered.\n")
     L.append("## Reading a report\n")
     L.append("Each line of the table is one defect: where it is (byte offset in an STDF file, line number in an ATDF file), the record and field, the section of the specification that defines the rule, what was wrong, and what the tool did.\n")
@@ -146,7 +146,7 @@ def main():
             group = GROUPS[name]
             L.append(f"## {group}\n")
         L.append(f"### {name}\n")
-        cmd = f"stdf-repair input/{inp}" + (" " + " ".join(opts) if opts else "")
+        cmd = f"stdf-tools input/{inp}" + (" " + " ".join(opts) if opts else "")
         L.append(f"**What is wrong:** {wrong}\n")
         L.append(f"**What the tool does:** {expect}\n")
         L.append(f"Command: `{cmd}`  \nExit code: {code}  \nResult: `{summary.split(': ', 1)[-1]}`\n")

@@ -1,7 +1,7 @@
 //! ATDF repair tests. The fixture is written by hand from the ATDF spec's field order, not from the crate's tables.
 
-use stdf_repair::check::Options;
-use stdf_repair::{repair_bytes, Format, Outcome};
+use stdf_tools::check::Options;
+use stdf_tools::{repair_bytes, Format, Outcome};
 
 const VALID: &str = "FAR:A|4|2|S
 MIR:LOT1|CHIP|prog|node|TST|8:00:00 1-JAN-2020|8:05:00 1-JAN-2020|op|P|1
@@ -64,7 +64,7 @@ fn damaged_values_are_reported() {
     for (from, to) in [("8:00:00 1-JAN-2020", "8:00:00 1-FOO-2020"), ("|1|1|1.5|", "|1|1|abc|"), ("PRR:1|1|1|1|P", "PRR:1|1|1|1|Q"), ("A|4|2|S", "A|4|2|Z")] {
         let bad = VALID.replacen(from, to, 1);
         let o = run(bad.as_bytes(), None);
-        assert!(o.report.issues.iter().any(|i| i.severity != stdf_repair::report::Severity::Info && i.action.changes_file()), "{from} -> {to} went unnoticed");
+        assert!(o.report.issues.iter().any(|i| i.severity != stdf_tools::report::Severity::Info && i.action.changes_file()), "{from} -> {to} went unnoticed");
         assert!(o.output().is_some());
     }
 }
@@ -119,7 +119,7 @@ fn folding_runs_gives_the_same_result() {
             let on = repair_bytes("t", d, Some(Format::Atdf), &Options { audit_time: Some(1), to, ..Options::default() });
             let off = repair_bytes("t", d, Some(Format::Atdf), &Options { audit_time: Some(1), to, fold_runs: false, ..Options::default() });
             assert_eq!(on.pieces, off.pieces, "{label}: output differs");
-            let key = |o: &stdf_repair::Outcome| {
+            let key = |o: &stdf_tools::Outcome| {
                 let mut v: Vec<String> = o.report.issues.iter().map(|i| format!("{:?}|{}|{:?}|{}|{:?}|{:?}", i.severity, i.rec, i.field, i.problem, i.action, i.at)).collect();
                 v.sort();
                 v
@@ -156,8 +156,8 @@ fn folding_runs_gives_the_same_result() {
 
 mod editing {
     use super::*;
-    use stdf_repair::edit::{patch, validate, values, Change, Edit};
-    use stdf_repair::record::Order;
+    use stdf_tools::edit::{patch, validate, values, Change, Edit};
+    use stdf_tools::record::Order;
 
     fn piece() -> Vec<u8> {
         let out = repair_bytes("t.atdf", VALID.as_bytes(), Some(Format::Atdf), &Options { audit_time: None, ..Options::default() });
@@ -238,7 +238,7 @@ fn legal_rewrites_are_reported_not_hidden() {
         let out = run(data.as_bytes(), None);
         assert_eq!(out.report.exit_code(), 0, "{what}: legal input is not a defect");
         assert_ne!(out.pieces[0], data.as_bytes(), "{what}: the output is in standard form");
-        let says = out.report.issues.iter().any(|i| i.problem.contains(word) && i.action == stdf_repair::report::Action::Normalised);
+        let says = out.report.issues.iter().any(|i| i.problem.contains(word) && i.action == stdf_tools::report::Action::Normalised);
         assert!(says, "{what}: the rewrite must be in the report: {:?}", out.report.issues);
     }
     // Input that is already in standard form is written as it is, with nothing to report.
@@ -249,5 +249,5 @@ fn legal_rewrites_are_reported_not_hidden() {
     // A trailing empty field is dropped on writing. That change is reported too, as a rewrite and not a defect.
     let out = run(VALID.as_bytes(), None);
     assert_eq!(out.report.exit_code(), 0);
-    assert!(out.report.issues.iter().any(|i| i.action == stdf_repair::report::Action::Normalised), "{:?}", out.report.issues);
+    assert!(out.report.issues.iter().any(|i| i.action == stdf_tools::report::Action::Normalised), "{:?}", out.report.issues);
 }

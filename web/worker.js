@@ -1,5 +1,5 @@
 // Runs the repair off the page's thread. The WebAssembly module and every result stay here; the page asks for pieces.
-import init, { repair } from './pkg/stdf_repair.js';
+import init, { repair } from './pkg/stdf_tools.js';
 
 const ready = init();
 const results = new Map();

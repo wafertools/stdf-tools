@@ -12,6 +12,7 @@ pub mod layout;
 pub mod record;
 pub mod report;
 pub mod stdf;
+pub mod summary;
 pub mod time;
 #[cfg(feature = "wasm")]
 pub mod wasm;

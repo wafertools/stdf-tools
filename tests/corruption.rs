@@ -4,15 +4,15 @@
 mod common;
 
 use common::{valid_file, valid_records, E};
-use stdf_repair::check::Options;
-use stdf_repair::report::Severity;
-use stdf_repair::{repair_bytes, Format};
+use stdf_tools::check::Options;
+use stdf_tools::report::Severity;
+use stdf_tools::{repair_bytes, Format};
 
 fn opts() -> Options {
     Options { audit_time: Some(1_700_001_000), ..Options::default() }
 }
 
-fn repair(d: &[u8]) -> (Option<Vec<u8>>, stdf_repair::report::Report) {
+fn repair(d: &[u8]) -> (Option<Vec<u8>>, stdf_tools::report::Report) {
     let o = repair_bytes("t", d, Some(Format::Stdf), &opts());
     (o.output().cloned(), o.report)
 }
@@ -137,12 +137,12 @@ fn missing_far_and_mir_are_synthesised() {
     let recs = valid_records(E::Le);
     let no_far: Vec<u8> = recs[1..].concat();
     let (out, rep) = repair(&no_far);
-    assert!(rep.issues.iter().any(|i| i.rec == "FAR" && i.action == stdf_repair::report::Action::Synthesised));
+    assert!(rep.issues.iter().any(|i| i.rec == "FAR" && i.action == stdf_tools::report::Action::Synthesised));
     let out = out.unwrap();
     assert_eq!(&out[2..5], &[0, 10, 2], "FAR first, CPU_TYPE 2 for little-endian");
     let no_mir: Vec<u8> = recs.iter().enumerate().filter(|(i, _)| *i != 1).flat_map(|(_, r)| r.clone()).collect();
     let (_, rep) = repair(&no_mir);
-    assert!(rep.issues.iter().any(|i| i.rec == "MIR" && i.action == stdf_repair::report::Action::Synthesised));
+    assert!(rep.issues.iter().any(|i| i.rec == "MIR" && i.action == stdf_tools::report::Action::Synthesised));
 }
 
 #[test]
@@ -154,17 +154,17 @@ fn not_stdf_at_all_is_unrecoverable() {
 
 #[test]
 fn unclosed_part_can_be_dropped_instead_of_closed() {
-    use stdf_repair::{repair_bytes, Format};
+    use stdf_tools::{repair_bytes, Format};
     let recs = common::valid_records(common::E::Le);
     // Remove the first PRR (the 6th record: FAR MIR WCR WIR PIR PTR PTR PRR).
     let prr = recs.iter().position(|r| r[2] == 5 && r[3] == 20).unwrap();
     let data: Vec<u8> = recs.iter().enumerate().filter(|(i, _)| *i != prr).flat_map(|(_, r)| r.clone()).collect();
     let keep = repair_bytes("t", &data, Some(Format::Stdf), &Options::default());
-    assert!(keep.report.issues.iter().any(|i| i.rec == "PRR" && i.action == stdf_repair::report::Action::Synthesised));
+    assert!(keep.report.issues.iter().any(|i| i.rec == "PRR" && i.action == stdf_tools::report::Action::Synthesised));
     let drop = repair_bytes("t", &data, Some(Format::Stdf), &Options { drop_unclosed_parts: true, ..Options::default() });
-    assert!(drop.report.issues.iter().any(|i| i.rec == "PIR" && i.action == stdf_repair::report::Action::Dropped));
-    assert!(drop.report.issues.iter().any(|i| i.rec == "WRR" && i.field.as_deref() == Some("PART_CNT") && i.action == stdf_repair::report::Action::Corrected));
-    assert!(drop.report.issues.iter().any(|i| i.rec == "PCR" && i.field.as_deref() == Some("PART_CNT") && i.action == stdf_repair::report::Action::Corrected));
+    assert!(drop.report.issues.iter().any(|i| i.rec == "PIR" && i.action == stdf_tools::report::Action::Dropped));
+    assert!(drop.report.issues.iter().any(|i| i.rec == "WRR" && i.field.as_deref() == Some("PART_CNT") && i.action == stdf_tools::report::Action::Corrected));
+    assert!(drop.report.issues.iter().any(|i| i.rec == "PCR" && i.field.as_deref() == Some("PART_CNT") && i.action == stdf_tools::report::Action::Corrected));
     let out = drop.output().unwrap().clone();
     assert!(out.len() < keep.output().unwrap().len());
     assert_idempotent("dropped part", &out);
@@ -172,7 +172,7 @@ fn unclosed_part_can_be_dropped_instead_of_closed() {
 
 #[test]
 fn files_joined_end_to_end_are_split() {
-    use stdf_repair::{repair_bytes, Format};
+    use stdf_tools::{repair_bytes, Format};
     for e in [common::E::Le, common::E::Be] {
         let one = common::valid_file(e);
         let two: Vec<u8> = [one.clone(), one.clone()].concat();
@@ -199,12 +199,12 @@ fn files_joined_end_to_end_are_split() {
 /// Leaving clean parts in the input instead of holding their records must change nothing but memory use.
 #[test]
 fn folding_runs_gives_the_same_result() {
-    use stdf_repair::{repair_bytes, Format};
+    use stdf_tools::{repair_bytes, Format};
     fn same(label: &str, d: &[u8]) {
         let on = repair_bytes("t", d, Some(Format::Stdf), &Options { audit_time: Some(1), ..Options::default() });
         let off = repair_bytes("t", d, Some(Format::Stdf), &Options { audit_time: Some(1), fold_runs: false, ..Options::default() });
         assert_eq!(on.pieces, off.pieces, "{label}: output differs");
-        let key = |o: &stdf_repair::Outcome| {
+        let key = |o: &stdf_tools::Outcome| {
             let mut v: Vec<String> = o.report.issues.iter().map(|i| format!("{:?}|{}|{:?}|{}|{:?}", i.severity, i.rec, i.field, i.problem, i.action)).collect();
             v.sort();
             v
@@ -268,7 +268,7 @@ fn a_summary_pcr_counts_every_site() {
 /// more records than any small fixed limit. Such a lot must still be left in the input, not held record by record.
 #[test]
 fn a_wide_parallel_touchdown_is_still_folded() {
-    use stdf_repair::{repair_bytes, Format};
+    use stdf_tools::{repair_bytes, Format};
     let recs = common::valid_records(common::E::Le);
     let find = |t: u8, s: u8| recs.iter().find(|r| r[2] == t && r[3] == s).expect("template record").clone();
     let (pir, ptr, prr) = (find(5, 10), find(15, 10), find(5, 20));
