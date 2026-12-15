@@ -7,6 +7,7 @@ let nextReq = 1;
 const waiting = new Map();
 const repaired = new Map(); // id -> { file, res }
 let current = null;
+let hideMissing = false;
 
 worker.onmessage = (e) => {
   const m = e.data;
@@ -228,6 +229,9 @@ function recordsView(id, res) {
   let piece = 0, from = 0;
   const PAGE = 50;
   const list = el('div');
+  const hide = el('input', { type: 'checkbox', id: 'hide-missing' });
+  hide.checked = hideMissing;
+  hide.onchange = () => { hideMissing = hide.checked; load(); };
   const info = el('span');
   const prev = el('button', { type: 'button' }, 'Previous');
   const next = el('button', { type: 'button' }, 'Next');
@@ -247,18 +251,19 @@ function recordsView(id, res) {
   jump.onchange = () => { from = Math.max(0, (parseInt(jump.value, 10) || 1) - 1); load(); };
   if (sel) sel.onchange = () => { piece = +sel.value; from = 0; load(); };
   wrap.append(el('p', { class: 'hint' }, 'Values the tool wrote are highlighted and say what they are. A placeholder is not a measurement.'),
-    el('div', { class: 'pager' }, ...(sel ? [sel] : []), prev, next, info, el('span', { class: 'grow' }), 'Go to', jump), list);
+    el('div', { class: 'pager' }, ...(sel ? [sel] : []), prev, next, info, el('span', { class: 'grow' }), el('label', {}, hide, ' Hide missing fields'), 'Go to', jump), list);
   load();
   return wrap;
 }
 
 function recordView(r) {
-  const head = el('div', {}, el('span', { class: 'name' }, r.name), el('span', { class: 'meta' }, `#${r.i + 1}`),
+  const head = el('div', { class: 'head' }, el('span', { class: 'name' }, r.name), el('span', { class: 'meta' }, `#${r.i + 1}`),
     r.synth ? el('span', { class: 'mk' }, 'added by the tool') : '', r.mark ? el('span', { class: 'mk' }, r.mark) : '');
   const card = el('div', { class: 'rec' }, head);
   if (r.raw) { card.append(el('div', { class: 'dim' }, r.raw)); return card; }
   const fields = el('div', { class: 'fields' });
   for (const f of r.fields || []) {
+    if (hideMissing && (f.omitted || f.missing)) continue;
     const v = f.omitted ? el('span', { class: 'dim' }, 'not present') : f.missing ? el('span', { class: 'dim' }, 'missing') : el('span', { class: 'mono' }, f.v);
     const cell = el('span', { title: `${f.n}${f.mark ? ' – ' + f.mark : ''}` }, el('i', {}, f.n + ' '), f.mark ? el('span', { class: 'mk' }, v, ` (${f.mark})`) : v);
     fields.append(cell);

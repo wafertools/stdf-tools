@@ -63,11 +63,11 @@ pre { background: var(--bg-in); border: 1px solid var(--line); border-radius: 8p
 .filters { display: flex; gap: 12px; align-items: center; margin: 10px 0; flex-wrap: wrap; }
 .pager { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
 .rec { border: 1px solid var(--line); border-radius: 8px; margin: 6px 0; background: var(--bg-in); }
-.rec > div { display: flex; gap: 10px; padding: 4px 10px; align-items: baseline; }
+.rec > .head { display: flex; gap: 10px; padding: 4px 10px; align-items: baseline; }
 .rec .name { font-weight: 700; min-width: 40px; }
 .rec .meta { color: var(--text3); font-size: 12px; }
-.fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 2px 14px; padding: 4px 10px 8px; }
-.fields > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 2px 14px; padding: 4px 10px 8px; }
+.fields > span { overflow-wrap: anywhere; }
 .fields i { color: var(--text3); font-style: normal; }
 .mk { background: var(--mark); outline: 1px solid var(--mark-line); border-radius: 3px; padding: 0 3px; }
 .dim { color: var(--text3); font-style: italic; }
