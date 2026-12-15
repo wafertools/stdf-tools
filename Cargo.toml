@@ -6,18 +6,31 @@ description = "Repairs incomplete or invalid STDF and ATDF test data files and r
 license = "MIT"
 rust-version = "1.75"
 
+[features]
+default = ["cli"]
+# The command line program. The browser build turns it off: `--no-default-features --features wasm`.
+cli = []
+wasm = ["dep:wasm-bindgen", "dep:console_error_panic_hook"]
+
 [lib]
 name = "stdf_repair"
 path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
 
 [[bin]]
 name = "stdf-repair"
 path = "src/main.rs"
+required-features = ["cli"]
 
 [dependencies]
 # Pure-Rust codecs for .gz and .bz2 input; the core builds without them for wasm32.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 bzip2 = "0.6"
+wasm-bindgen = { version = "0.2", optional = true }
+console_error_panic_hook = { version = "0.1", optional = true }
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-O3"]
 
 [profile.release]
 lto = true

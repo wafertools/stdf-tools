@@ -2,7 +2,7 @@
 //!
 //! Defects found while reading are written to the [`Report`]; a decoded record is always writable.
 
-use crate::layout::{lookup, parse_fields, Field, Miss, RecDef, Ty};
+use crate::layout::{fields_of, lookup, Field, Miss, RecDef, Ty};
 use crate::report::{Action, Report, Severity};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +57,7 @@ pub struct Rec {
     pub typ: u8,
     pub sub: u8,
     pub def: Option<&'static RecDef>,
-    pub fields: Vec<Field>,
+    pub fields: &'static [Field],
     /// One slot per field; `None` is an omitted trailing field.
     pub vals: Vec<Option<Val>>,
     /// Body bytes for records that are framed but not decoded.
@@ -70,6 +70,65 @@ pub struct Rec {
     pub repaired: bool,
     /// Marked for removal by a repair step; removed before the file is written.
     pub dead: bool,
+    /// The values are not held: `raw` has the record body and `site` its head and site. See [`Rec::unpacked`].
+    pub packed: bool,
+    /// `complete` and `check_values` have already run on this record.
+    pub checked: bool,
+    /// HEAD_NUM and SITE_NUM, kept when the values are packed away.
+    pub site: Option<(u64, u64)>,
+    /// A PTR that only carries default values for later ones (TEST_FLG bit 4), kept when the values are packed away.
+    pub default_only: bool,
+    /// A stretch of records that were left in the input instead of being held; see [`RunInfo`].
+    pub run: Option<Box<RunInfo>>,
+}
+
+/// Records that sit one after another in the input and pass every check: whole parts (PIR, test records, PRR) that are
+/// opened and closed in order. Holding each one would cost many times the file's size, so the stretch is kept as the byte
+/// range it covers, and its records are read again from the input when they are written or shown.
+#[derive(Clone, Debug, Default)]
+pub struct RunInfo {
+    pub start: usize,
+    pub end: usize,
+    pub records: u64,
+    /// How many PRRs the stretch holds for each (head, site).
+    pub prrs: Vec<((u64, u64), u64)>,
+    /// The `at` of the stretch's first record (a byte offset for STDF, a line number for ATDF).
+    pub first_at: u64,
+    /// For ATDF: the field separator and whether the data is scaled, as they were when the stretch was read.
+    pub atdf: Option<(char, bool)>,
+}
+
+impl RunInfo {
+    /// Read the records of the stretch from the input again, one at a time.
+    pub fn for_each(&self, data: &[u8], order: Order, f: impl FnMut(Rec)) {
+        match self.atdf {
+            Some(_) => crate::atdf::for_each_in_run(data, self, f),
+            None => crate::stdf::for_each_in_run(data, order, self, f),
+        }
+    }
+}
+
+impl Rec {
+    /// A stand-in for a stretch of records in the input.
+    pub fn run(info: RunInfo) -> Rec {
+        Rec { typ: 255, sub: 255, def: None, fields: &[], vals: Vec::new(), raw: Vec::new(), at: info.first_at, synthesised: false, repaired: false, dead: false, packed: false, checked: true, site: None, default_only: false, run: Some(Box::new(info)) }
+    }
+
+    /// PRRs held in this record, per (head, site): one for a PRR, the stretch's tallies for a run.
+    pub fn prr_tally(&self) -> Vec<((u64, u64), u64)> {
+        if let Some(r) = &self.run {
+            return r.prrs.clone();
+        }
+        if self.is("PRR") {
+            return vec![(self.site_key(), 1)];
+        }
+        Vec::new()
+    }
+
+    /// How many records this one stands for.
+    pub fn count(&self) -> u64 {
+        self.run.as_ref().map(|r| r.records).unwrap_or(1)
+    }
 }
 
 impl Rec {
@@ -80,8 +139,47 @@ impl Rec {
         }
     }
 
+    /// The record type's name, or "" when the type is not defined.
+    pub fn kind(&self) -> &'static str {
+        self.def.map(|d| d.name).unwrap_or("")
+    }
+
     pub fn is(&self, name: &str) -> bool {
         self.def.map(|d| d.name == name).unwrap_or(false)
+    }
+
+    /// HEAD_NUM and SITE_NUM, also for a packed record.
+    pub fn site_key(&self) -> (u64, u64) {
+        self.site.unwrap_or_else(|| (self.u("HEAD_NUM").unwrap_or(0), self.u("SITE_NUM").unwrap_or(0)))
+    }
+
+    /// A PTR that carries only default values (TEST_FLG bit 4), also for a packed record.
+    pub fn is_default_only(&self) -> bool {
+        if self.packed {
+            return self.default_only;
+        }
+        self.is("PTR") && self.u("TEST_FLG").map(|f| f & 0x10 != 0).unwrap_or(false)
+    }
+
+    /// Keep the record as its bytes only. Most records of a large file are test results that pass every check unchanged;
+    /// holding their decoded values would cost about 20 times the file size.
+    pub fn pack(&mut self, body: &[u8]) {
+        self.site = Some((self.u("HEAD_NUM").unwrap_or(0), self.u("SITE_NUM").unwrap_or(0)));
+        self.default_only = self.is("PTR") && self.u("TEST_FLG").map(|f| f & 0x10 != 0).unwrap_or(false);
+        self.raw = body.to_vec();
+        self.vals = Vec::new();
+        self.packed = true;
+    }
+
+    /// The record with its values, decoded again from the bytes when it is packed.
+    pub fn unpacked(&self, order: Order) -> std::borrow::Cow<'_, Rec> {
+        if !self.packed {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut scratch = Report::new("", "");
+        let mut r = decode(self.typ, self.sub, &self.raw, order, self.at, &mut scratch);
+        r.synthesised = self.synthesised;
+        std::borrow::Cow::Owned(r)
     }
 
     pub fn idx(&self, field: &str) -> Option<usize> {
@@ -112,7 +210,7 @@ impl Rec {
 
     /// A new record with every required field filled by its placeholder.
     pub fn blank(def: &'static RecDef) -> Rec {
-        let fields = parse_fields(def.fields.unwrap_or(""));
+        let fields = fields_of(def);
         let n = fields.len();
         let mut r = Rec {
             typ: def.typ,
@@ -125,6 +223,11 @@ impl Rec {
             synthesised: true,
             repaired: false,
             dead: false,
+            packed: false,
+            checked: false,
+            site: None,
+            default_only: false,
+            run: None,
         };
         for i in 0..n {
             if !r.fields[i].optional() {
@@ -328,17 +431,23 @@ pub fn decode(typ: u8, sub: u8, body: &[u8], order: Order, at: u64, rep: &mut Re
             typ,
             sub,
             def,
-            fields: Vec::new(),
+            fields: &[],
             vals: Vec::new(),
             raw: body.to_vec(),
             at,
             synthesised: false,
             repaired: false,
             dead: false,
+            packed: false,
+            checked: false,
+            site: None,
+            default_only: false,
+            run: None,
         };
     };
     let def = def.unwrap();
-    let fields = parse_fields(spec);
+    let _ = spec;
+    let fields = fields_of(def);
     let mut vals: Vec<Option<Val>> = Vec::with_capacity(fields.len());
     let mut c = Cur { b: body, pos: 0, order };
     let mut repaired = false;
@@ -395,7 +504,7 @@ pub fn decode(typ: u8, sub: u8, body: &[u8], order: Order, at: u64, rep: &mut Re
         );
     }
 
-    let mut rec = Rec { typ, sub, def: Some(def), fields, vals, raw: Vec::new(), at, synthesised: false, repaired, dead: false };
+    let mut rec = Rec { typ, sub, def: Some(def), fields, vals, raw: Vec::new(), at, synthesised: false, repaired, dead: false, packed: false, checked: false, site: None, default_only: false, run: None };
     fix_counts(&mut rec, order, rep);
     rec
 }
@@ -593,7 +702,7 @@ pub fn complete(rec: &mut Rec, rep: &mut Report) {
 
 /// Write the record body. Omitted trailing fields stay omitted.
 pub fn encode(rec: &Rec, order: Order) -> Vec<u8> {
-    if rec.fields.is_empty() {
+    if rec.packed || rec.fields.is_empty() {
         return rec.raw.clone();
     }
     let mut out = Vec::new();

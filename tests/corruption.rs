@@ -195,3 +195,51 @@ fn files_joined_end_to_end_are_split() {
         }
     }
 }
+
+/// Leaving clean parts in the input instead of holding their records must change nothing but memory use.
+#[test]
+fn folding_runs_gives_the_same_result() {
+    use stdf_repair::{repair_bytes, Format};
+    fn same(label: &str, d: &[u8]) {
+        let on = repair_bytes("t", d, Some(Format::Stdf), &Options { audit_time: Some(1), ..Options::default() });
+        let off = repair_bytes("t", d, Some(Format::Stdf), &Options { audit_time: Some(1), fold_runs: false, ..Options::default() });
+        assert_eq!(on.pieces, off.pieces, "{label}: output differs");
+        let key = |o: &stdf_repair::Outcome| {
+            let mut v: Vec<String> = o.report.issues.iter().map(|i| format!("{:?}|{}|{:?}|{}|{:?}", i.severity, i.rec, i.field, i.problem, i.action)).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(key(&on), key(&off), "{label}: report differs");
+        assert_eq!(on.report.records_read, off.report.records_read, "{label}: records read");
+        assert_eq!(on.report.records_written, off.report.records_written, "{label}: records written");
+    }
+    for e in [common::E::Le, common::E::Be] {
+        let recs = common::valid_records(e);
+        let all: Vec<u8> = recs.concat();
+        same("valid", &all);
+        for n in 0..all.len() {
+            same(&format!("cut at {n}"), &all[..n]);
+        }
+        for k in 0..recs.len() {
+            let d: Vec<u8> = recs.iter().enumerate().filter(|(i, _)| *i != k).flat_map(|(_, r)| r.clone()).collect();
+            same(&format!("without record {k}"), &d);
+        }
+        for k in 0..recs.len() {
+            // Each record twice, and each record moved to the end.
+            let mut dup = recs.clone();
+            dup.insert(k, recs[k].clone());
+            same(&format!("record {k} twice"), &dup.concat());
+            let mut mv = recs.clone();
+            let r = mv.remove(k);
+            mv.push(r);
+            same(&format!("record {k} last"), &mv.concat());
+        }
+        for i in (0..all.len()).step_by(3) {
+            let mut c = all.clone();
+            c[i] ^= 0x5a;
+            same(&format!("byte {i} flipped"), &c);
+        }
+        let two = [all.clone(), all.clone()].concat();
+        same("two files", &two);
+    }
+}

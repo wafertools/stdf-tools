@@ -7,7 +7,7 @@
 //! Page references ("ATDF p.2-6") are the spec's own page numbers.
 
 use crate::layout::{by_name, Ty};
-use crate::record::{Order, Rec, Val};
+use crate::record::{Order, Rec, RunInfo, Val};
 use crate::report::{Action, Report, Severity};
 
 /// How an ATDF field's text maps to the STDF value.
@@ -302,26 +302,87 @@ fn format_time(t: u32) -> String {
 
 // ---- reading -----------------------------------------------------------------------------------------------------------
 
-fn latin1(d: &[u8]) -> String {
-    d.iter().map(|&b| b as char).collect()
+/// Reads logical records from the text without copying the whole file: a line that starts with a space continues the
+/// previous record (ATDF p.1-5), and a record ends at CR, LF or CRLF (ATDF p.1-4).
+struct Logical<'a> {
+    d: &'a [u8],
+    pos: usize,
+    line: u64,
 }
 
-/// Logical records: a line that starts with a space continues the previous one (ATDF p.1-5). Returns (line number, text).
-fn logical_records(text: &str) -> Vec<(u64, String)> {
-    let mut out: Vec<(u64, String)> = Vec::new();
-    // A record ends at CR, LF or CRLF (ATDF p.1-4).
-    let norm = text.replace("\r\n", "\n").replace('\r', "\n");
-    for (i, line) in norm.split('\n').enumerate() {
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with(' ') && !out.is_empty() {
-            out.last_mut().unwrap().1.push_str(&line[1..]);
-        } else {
-            out.push((i as u64 + 1, line.to_string()));
-        }
+struct Item {
+    /// 1-based number of the record's first line.
+    line: u64,
+    start: usize,
+    end: usize,
+    text: String,
+}
+
+impl<'a> Logical<'a> {
+    fn new(d: &'a [u8], pos: usize, line: u64) -> Self {
+        Logical { d, pos, line }
     }
-    out
+
+    /// The next physical line: its text range and where the next one starts.
+    fn physical(&mut self) -> Option<(usize, usize, usize)> {
+        if self.pos >= self.d.len() {
+            return None;
+        }
+        let start = self.pos;
+        let mut i = start;
+        while i < self.d.len() && self.d[i] != b'\n' && self.d[i] != b'\r' {
+            i += 1;
+        }
+        let text_end = i;
+        if i < self.d.len() {
+            if self.d[i] == b'\r' && self.d.get(i + 1) == Some(&b'\n') {
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        Some((start, text_end, i))
+    }
+}
+
+impl Iterator for Logical<'_> {
+    type Item = Item;
+    fn next(&mut self) -> Option<Item> {
+        let mut cur: Option<Item> = None;
+        loop {
+            let save = (self.pos, self.line);
+            let Some((s, e, next)) = self.physical() else { break };
+            let line_no = self.line + 1;
+            if s == e {
+                // An empty line: skipped.
+                self.pos = next;
+                self.line += 1;
+                if cur.is_some() {
+                    cur.as_mut().unwrap().end = next;
+                }
+                continue;
+            }
+            let starts_space = self.d[s] == b' ';
+            match (&mut cur, starts_space) {
+                (Some(c), true) => {
+                    c.text.extend(self.d[s + 1..e].iter().map(|&b| b as char));
+                    c.end = next;
+                }
+                (Some(_), false) => {
+                    // This line starts the next record: leave it for the next call.
+                    self.pos = save.0;
+                    self.line = save.1;
+                    break;
+                }
+                (None, _) => {
+                    cur = Some(Item { line: line_no, start: s, end: next, text: self.d[s..e].iter().map(|&b| b as char).collect() });
+                }
+            }
+            self.pos = next;
+            self.line += 1;
+        }
+        cur
+    }
 }
 
 fn width_ok(ty: Ty, v: i128) -> bool {
@@ -457,82 +518,124 @@ fn split_fields<'a>(rest: &'a str, sep: char) -> Vec<&'a str> {
 }
 
 pub fn parse(data: &[u8], rep: &mut Report) -> Result<Parsed, String> {
+    parse_with(data, true, rep)
+}
+
+/// The separator: the sixth character of the file (ATDF p.1-4, p.2-4).
+fn separator(data: &[u8]) -> char {
+    if data.starts_with(b"FAR:") {
+        if let Some(&c) = data.get(5) {
+            let c = c as char;
+            if !c.is_ascii_alphanumeric() && c != ' ' && c != '\n' && c != '\r' {
+                return c;
+            }
+        }
+    }
+    '|'
+}
+
+/// `fold` leaves stretches of clean, well-paired parts in the input instead of holding their records.
+pub fn parse_with(data: &[u8], fold: bool, rep: &mut Report) -> Result<Parsed, String> {
     if data.is_empty() {
         return Err("the file is empty".into());
     }
     if data.iter().any(|&b| b >= 0x80) {
         rep.add(Severity::Warning, None, "-", None, "ATDF p.1-8", "the file has bytes above 127; ATDF is normally 7-bit ASCII", Action::Kept, None);
     }
-    let text = latin1(data);
-    let lines = logical_records(&text);
-    if lines.is_empty() {
-        return Err("the file has no records".into());
-    }
-    // The sixth character of the file is the separator (ATDF p.1-4, p.2-4).
-    let mut sep = '|';
-    if let Some(c) = text.chars().nth(5) {
-        if text.starts_with("FAR:") && !c.is_ascii_alphanumeric() && c != ' ' && c != '\n' && c != '\r' {
-            sep = c;
-        }
-    }
+    let sep = separator(data);
     if sep != '|' {
         rep.add(Severity::Info, Some(1), "FAR", None, "ATDF p.1-4", format!("the file uses {sep:?} as field separator"), Action::Kept, None);
     }
-    let mut recs: Vec<Rec> = Vec::new();
     let mut scaled = true;
-    for (line, l) in &lines {
-        let Some((name, rest)) = l.split_once(':') else {
-            rep.add(Severity::Error, Some(*line), "-", None, "ATDF p.1-4", "line has no record header (NAME:)", Action::Dropped, None);
-            continue;
-        };
-        let name = name.trim_end();
-        let Some(def) = by_name(name).filter(|d| d.since == crate::layout::Since::V4 && d.fields.is_some()) else {
-            rep.add(Severity::Error, Some(*line), name, None, "ATDF p.2-2", format!("{name} is not an ATDF record type"), Action::Dropped, None);
-            continue;
-        };
-        let spec = spec_of(def.name);
-        let fields = split_fields(rest, sep);
-        let mut rec = Rec::blank(def);
-        rec.synthesised = false;
-        rec.at = *line;
-        // Start from "nothing given": required fields are filled again by `complete` if left empty.
-        for v in rec.vals.iter_mut() {
-            *v = None;
-        }
-        let mut cx = Ctx { rep, line: *line, rec: def.name, spec, changed: false };
-        match def.name {
-            "FAR" => {
-                rec = far_in(&fields, &mut cx, &mut scaled);
-                rec.at = *line;
-            }
-            "PRR" => prr_in(&mut rec, &fields, &mut cx),
-            "TSR" => tsr_in(&mut rec, &fields, &mut cx),
-            "PTR" | "MPR" => ptr_mpr_in(&mut rec, &fields, &mut cx, scaled),
-            "FTR" => ftr_in(&mut rec, &fields, &mut cx),
-            "PLR" => plr_in(&mut rec, &fields, &mut cx),
-            "GDR" => gdr_in(&mut rec, &fields, &mut cx),
-            n => {
-                let table = SIMPLE.iter().find(|s| s.0 == n).map(|s| s.2).unwrap_or(&[]);
-                if fields.len() > table.len() {
-                    cx.err(Severity::Warning, "-", format!("{} fields; the spec defines {}", fields.len(), table.len()), Action::Dropped, Some("the extra fields were removed".into()));
-                }
-                for (i, a) in table.iter().enumerate() {
-                    put(&mut rec, &mut cx, a, fields.get(i).copied().unwrap_or(""));
-                }
-            }
-        }
-        rec.repaired = cx.changed;
-        // An ATDF field left empty is an STDF field with the spec's missing encoding (ATDF p.1-6), not a defect.
-        if let Some(last) = rec.vals.iter().rposition(|v| v.is_some()) {
-            for i in 0..last {
-                if rec.vals[i].is_none() && rec.fields[i].optional() && rec.fields[i].array.is_none() {
-                    rec.vals[i] = Some(crate::record::missing_val(&rec.fields[i]));
-                }
-            }
-        }
-        recs.push(rec);
+    let mut seen = 0u64;
+    let mut sink = crate::fold::Sink::new(fold, false, Some((sep, true)));
+    for it in Logical::new(data, 0, 0) {
+        seen += 1;
+        let Some(mut rec) = read_record(&it.text, it.line, sep, &mut scaled, rep) else { continue };
+        // Check the record now, while it is held, so that a clean one can be left in the input.
+        crate::record::complete(&mut rec, rep);
+        crate::check::check_values(&mut rec, rep);
+        rec.checked = true;
+        sink.set_atdf(sep, scaled);
+        sink.add(rec, it.start, it.end, true);
     }
-    Ok(Parsed { recs, order: Order::Le })
+    if seen == 0 {
+        return Err("the file has no records".into());
+    }
+    Ok(Parsed { recs: sink.finish(), order: Order::Le })
+}
+
+/// Read the records of a stretch kept in the input again.
+pub fn for_each_in_run(data: &[u8], run: &RunInfo, mut f: impl FnMut(Rec)) {
+    let (sep, mut scaled) = run.atdf.unwrap_or(('|', true));
+    let mut scratch = Report::new("", "");
+    let mut it = Logical::new(data, run.start, run.first_at.saturating_sub(1));
+    while let Some(item) = it.next() {
+        if item.start >= run.end {
+            break;
+        }
+        if let Some(mut rec) = read_record(&item.text, item.line, sep, &mut scaled, &mut scratch) {
+            crate::record::complete(&mut rec, &mut scratch);
+            crate::check::check_values(&mut rec, &mut scratch);
+            f(rec);
+        }
+    }
+}
+
+/// One logical record's text as a record, or `None` when it cannot be one.
+fn read_record(l: &str, line: u64, sep: char, scaled: &mut bool, rep: &mut Report) -> Option<Rec> {
+    let line = &line;
+    let scaled_now = *scaled;
+    let Some((name, rest)) = l.split_once(':') else {
+        rep.add(Severity::Error, Some(*line), "-", None, "ATDF p.1-4", "line has no record header (NAME:)", Action::Dropped, None);
+        return None;
+    };
+    let name = name.trim_end();
+    let Some(def) = by_name(name).filter(|d| d.since == crate::layout::Since::V4 && d.fields.is_some()) else {
+        rep.add(Severity::Error, Some(*line), name, None, "ATDF p.2-2", format!("{name} is not an ATDF record type"), Action::Dropped, None);
+        return None;
+    };
+    let spec = spec_of(def.name);
+    let fields = split_fields(rest, sep);
+    let mut rec = Rec::blank(def);
+    rec.synthesised = false;
+    rec.at = *line;
+    // Start from "nothing given": required fields are filled again by `complete` if left empty.
+    for v in rec.vals.iter_mut() {
+        *v = None;
+    }
+    let mut cx = Ctx { rep, line: *line, rec: def.name, spec, changed: false };
+    match def.name {
+        "FAR" => {
+            rec = far_in(&fields, &mut cx, scaled);
+            rec.at = *line;
+        }
+        "PRR" => prr_in(&mut rec, &fields, &mut cx),
+        "TSR" => tsr_in(&mut rec, &fields, &mut cx),
+        "PTR" | "MPR" => ptr_mpr_in(&mut rec, &fields, &mut cx, scaled_now),
+        "FTR" => ftr_in(&mut rec, &fields, &mut cx),
+        "PLR" => plr_in(&mut rec, &fields, &mut cx),
+        "GDR" => gdr_in(&mut rec, &fields, &mut cx),
+        n => {
+            let table = SIMPLE.iter().find(|s| s.0 == n).map(|s| s.2).unwrap_or(&[]);
+            if fields.len() > table.len() {
+                cx.err(Severity::Warning, "-", format!("{} fields; the spec defines {}", fields.len(), table.len()), Action::Dropped, Some("the extra fields were removed".into()));
+            }
+            for (i, a) in table.iter().enumerate() {
+                put(&mut rec, &mut cx, a, fields.get(i).copied().unwrap_or(""));
+            }
+        }
+    }
+    rec.repaired = cx.changed;
+    // An ATDF field left empty is an STDF field with the spec's missing encoding (ATDF p.1-6), not a defect.
+    if let Some(last) = rec.vals.iter().rposition(|v| v.is_some()) {
+        for i in 0..last {
+            if rec.vals[i].is_none() && rec.fields[i].optional() && rec.fields[i].array.is_none() {
+                rec.vals[i] = Some(crate::record::missing_val(&rec.fields[i]));
+            }
+        }
+    }
+    Some(rec)
 }
 
 fn far_in(f: &[&str], cx: &mut Ctx, scaled: &mut bool) -> Rec {
@@ -1413,24 +1516,32 @@ fn rec_to_fields(rec: &Rec) -> Vec<String> {
 }
 
 /// Write records as ATDF. Records that ATDF does not define (the V4-2007 scan records, custom codes) cannot be written.
-pub fn write(recs: &[Rec], rep: &mut Report) -> Vec<u8> {
+pub fn write(recs: &[Rec], order: Order, data: &[u8], rep: &mut Report) -> Vec<u8> {
     let mut out = String::new();
     for r in recs {
-        let Some(d) = r.def else {
-            rep.add(Severity::Error, None, &r.name(), None, "ATDF p.2-2", "record type has no ATDF form", Action::Dropped, None);
-            continue;
-        };
-        if d.since != crate::layout::Since::V4 || r.fields.is_empty() {
-            rep.add(Severity::Error, None, d.name, None, "ATDF p.2-2", "record type has no ATDF form", Action::Dropped, None);
-            continue;
+        if let Some(run) = &r.run {
+            run.for_each(data, order, |x| write_one(&x, &mut out, rep));
+        } else {
+            write_one(&r.unpacked(order), &mut out, rep);
         }
-        let f = rec_to_fields(r);
-        out.push_str(d.name);
-        out.push(':');
-        out.push_str(&f.join("|"));
-        out.push('\n');
     }
     out.chars().map(|c| c as u32 as u8).collect()
+}
+
+fn write_one(r: &Rec, out: &mut String, rep: &mut Report) {
+    let Some(d) = r.def else {
+        rep.add(Severity::Error, None, &r.name(), None, "ATDF p.2-2", "record type has no ATDF form", Action::Dropped, None);
+        return;
+    };
+    if d.since != crate::layout::Since::V4 || r.fields.is_empty() {
+        rep.add(Severity::Error, None, d.name, None, "ATDF p.2-2", "record type has no ATDF form", Action::Dropped, None);
+        return;
+    }
+    let f = rec_to_fields(r);
+    out.push_str(d.name);
+    out.push(':');
+    out.push_str(&f.join("|"));
+    out.push('\n');
 }
 
 #[cfg(test)]

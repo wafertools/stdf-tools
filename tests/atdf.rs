@@ -110,3 +110,46 @@ fn atdf_files_joined_end_to_end_are_split() {
     let o = run(two.as_bytes(), Some(Format::Stdf));
     assert_eq!(o.pieces.len(), 2);
 }
+
+/// Leaving clean parts in the input instead of holding their records must change nothing but memory use.
+#[test]
+fn folding_runs_gives_the_same_result() {
+    fn same(label: &str, d: &[u8]) {
+        for to in [None, Some(Format::Stdf)] {
+            let on = repair_bytes("t", d, Some(Format::Atdf), &Options { audit_time: Some(1), to, ..Options::default() });
+            let off = repair_bytes("t", d, Some(Format::Atdf), &Options { audit_time: Some(1), to, fold_runs: false, ..Options::default() });
+            assert_eq!(on.pieces, off.pieces, "{label}: output differs");
+            let key = |o: &stdf_repair::Outcome| {
+                let mut v: Vec<String> = o.report.issues.iter().map(|i| format!("{:?}|{}|{:?}|{}|{:?}|{:?}", i.severity, i.rec, i.field, i.problem, i.action, i.at)).collect();
+                v.sort();
+                v
+            };
+            assert_eq!(key(&on), key(&off), "{label}: report differs");
+            assert_eq!(on.report.records_read, off.report.records_read, "{label}: records read");
+        }
+    }
+    let valid = VALID.as_bytes();
+    same("valid", valid);
+    for n in 0..valid.len() {
+        same(&format!("cut at {n}"), &valid[..n]);
+    }
+    let lines: Vec<&str> = VALID.lines().collect();
+    for k in 0..lines.len() {
+        let without: String = lines.iter().enumerate().filter(|(i, _)| *i != k).map(|(_, l)| format!("{l}\n")).collect();
+        same(&format!("without line {k}"), without.as_bytes());
+        let mut twice = lines.clone();
+        twice.insert(k, lines[k]);
+        same(&format!("line {k} twice"), twice.join("\n").as_bytes());
+        let mut moved = lines.clone();
+        let l = moved.remove(k);
+        moved.push(l);
+        same(&format!("line {k} last"), moved.join("\n").as_bytes());
+    }
+    for i in 0..valid.len() {
+        let mut c = valid.to_vec();
+        c[i] ^= 0x15;
+        same(&format!("byte {i} flipped"), &c);
+    }
+    same("crlf", VALID.replace('\n', "\r\n").as_bytes());
+    same("two files", format!("{VALID}{VALID}").as_bytes());
+}

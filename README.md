@@ -93,6 +93,20 @@ follows the first file's MRR (or is followed by a MIR), or at a second MIR after
 with its own audit trail record, and written as `NAME_001.ext`, `NAME_002.ext` and so on. The report is one report for the
 input, with an info line where each file starts.
 
+## In the browser
+
+The `web/` folder is a page that runs the same repair in your browser through WebAssembly. Files are read on your
+computer and are never uploaded. It shows the summary, every issue, the records with the values the tool wrote
+highlighted, and the original file, and it downloads the repaired files (as a zip when there are several).
+
+```
+wasm-pack build -t web --release --out-dir web/pkg --no-default-features --features wasm
+cd web && python3 -m http.server 8000
+```
+
+Then open `http://localhost:8000`. A browser tab can use at most 4 GB of memory, so files over 3 GB are refused and
+the page asks for confirmation above 1 GB. The icons are the wafertools icons.
+
 ## Examples
 
 `examples/` holds small damaged files, the repaired files and their reports, with a README that explains each one.

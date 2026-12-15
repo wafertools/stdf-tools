@@ -4,10 +4,14 @@
 
 pub mod atdf;
 pub mod check;
+pub(crate) mod fold;
+pub mod inspect;
 pub mod layout;
 pub mod record;
 pub mod report;
 pub mod stdf;
+#[cfg(feature = "wasm")]
+pub mod wasm;
 
 use check::Options;
 use report::Report;
@@ -59,33 +63,39 @@ pub struct Outcome {
     pub output: Option<Vec<u8>>,
     /// Every repaired file, in order. One entry unless several files were found joined end to end.
     pub pieces: Vec<Vec<u8>>,
+    /// The records of each repaired file, for showing their values.
+    pub groups: Vec<Vec<record::Rec>>,
+    /// The byte order the records are in.
+    pub order: record::Order,
     pub report: Report,
 }
 
 impl Outcome {
     fn failed(report: Report) -> Outcome {
-        Outcome { output: None, pieces: Vec::new(), report }
+        Outcome { output: None, pieces: Vec::new(), groups: Vec::new(), order: record::Order::Le, report }
     }
-    fn done(pieces: Vec<Vec<u8>>, report: Report) -> Outcome {
-        Outcome { output: if pieces.len() == 1 { pieces.first().cloned() } else { None }, pieces, report }
+    fn done(pieces: Vec<Vec<u8>>, groups: Vec<Vec<record::Rec>>, order: record::Order, report: Report) -> Outcome {
+        Outcome { output: if pieces.len() == 1 { pieces.first().cloned() } else { None }, pieces, groups, order, report }
     }
 }
 
 /// Repair the records of one input, splitting it first if several files are joined end to end.
-fn finish(recs: Vec<record::Rec>, order: record::Order, same: Format, opts: &Options, report: &mut Report) -> Vec<Vec<u8>> {
-    report.records_read = recs.len() as u64;
+fn finish(recs: Vec<record::Rec>, data: &[u8], order: record::Order, same: Format, opts: &Options, report: &mut Report) -> (Vec<Vec<u8>>, Vec<Vec<record::Rec>>) {
+    report.records_read = recs.iter().map(|r| r.count()).sum();
     let groups = check::split_streams(recs, report);
     let mut pieces = Vec::new();
+    let mut kept = Vec::new();
     for g in groups {
         let recs = check::repair(g, order, opts, report);
         report.records_repaired += recs.iter().filter(|r| r.repaired).count() as u64;
-        report.records_written += recs.len() as u64;
+        report.records_written += recs.iter().map(|r| r.count()).sum::<u64>();
         pieces.push(match opts.to.unwrap_or(same) {
-            Format::Stdf => stdf::write(&recs, order),
-            Format::Atdf => atdf::write(&recs, report),
+            Format::Stdf => stdf::write(&recs, order, data),
+            Format::Atdf => atdf::write(&recs, order, data, report),
         });
+        kept.push(recs);
     }
-    pieces
+    (pieces, kept)
 }
 
 /// Repair one file's bytes.
@@ -93,8 +103,8 @@ pub fn repair_bytes(name: &str, data: &[u8], format: Option<Format>, opts: &Opti
     let format = format.unwrap_or_else(|| detect_format(data));
     let mut report = Report::new(name, format.label());
     let parsed = match format {
-        Format::Stdf => stdf::parse(data, &mut report).map(|p| (p.recs, p.order)),
-        Format::Atdf => atdf::parse(data, &mut report).map(|p| (p.recs, p.order)),
+        Format::Stdf => stdf::parse_with(data, opts.fold_runs, &mut report).map(|p| (p.recs, p.order)),
+        Format::Atdf => atdf::parse_with(data, opts.fold_runs, &mut report).map(|p| (p.recs, p.order)),
     };
     match parsed {
         Err(e) => {
@@ -102,8 +112,8 @@ pub fn repair_bytes(name: &str, data: &[u8], format: Option<Format>, opts: &Opti
             Outcome::failed(report)
         }
         Ok((recs, order)) => {
-            let pieces = finish(recs, order, format, opts, &mut report);
-            Outcome::done(pieces, report)
+            let (pieces, groups) = finish(recs, data, order, format, opts, &mut report);
+            Outcome::done(pieces, groups, order, report)
         }
     }
 }

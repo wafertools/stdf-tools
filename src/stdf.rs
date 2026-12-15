@@ -3,7 +3,7 @@
 //! Header: REC_LEN (U*2, bytes after the header), REC_TYP (U*1), REC_SUB (U*1), STDF V4 p.6.
 
 use crate::layout::lookup;
-use crate::record::{decode, encode, Order, Rec};
+use crate::record::{decode, encode, Order, Rec, RunInfo};
 use crate::report::{Action, Report, Severity};
 
 pub struct Parsed {
@@ -197,11 +197,16 @@ fn name(cpu: u8) -> &'static str {
 }
 
 pub fn parse(d: &[u8], rep: &mut Report) -> Result<Parsed, String> {
+    parse_with(d, true, rep)
+}
+
+/// `fold` leaves stretches of clean, well-paired parts in the input instead of holding their records (see [`RunInfo`]).
+pub fn parse_with(d: &[u8], fold: bool, rep: &mut Report) -> Result<Parsed, String> {
     if d.len() < 4 {
         return Err("the file is shorter than one record header".into());
     }
     let (order, had_far) = detect_order(d, rep)?;
-    let mut recs: Vec<Rec> = Vec::new();
+    let mut recs = crate::fold::Sink::new(fold, true, None);
     let mut pos = 0usize;
     while pos < d.len() {
         if pos + 4 > d.len() {
@@ -227,7 +232,7 @@ pub fn parse(d: &[u8], rep: &mut Report) -> Result<Parsed, String> {
         // code (200 and up) matches too much random data to vouch for what follows, so it needs the looser test.
         let defined = lookup(typ, sub).is_some() || typ == 180 || typ == 181;
         if known && end <= d.len() && (boundary_ok(d, end, order) || (!defined && chain_ok(d, end, order, 1, false))) {
-            push(&mut recs, typ, sub, &d[body_start..end], order, pos, rep);
+            push(&mut recs, typ, sub, &d[body_start..end], order, pos, true, rep);
             pos = end;
             continue;
         }
@@ -237,7 +242,7 @@ pub fn parse(d: &[u8], rep: &mut Report) -> Result<Parsed, String> {
         match (known, next) {
             (true, Some(p)) if p >= end && end <= d.len() && decodes_cleanly(typ, sub, &d[body_start..end], order) => {
                 // The record is intact; stray bytes sit between it and the next record.
-                push(&mut recs, typ, sub, &d[body_start..end], order, pos, rep);
+                push(&mut recs, typ, sub, &d[body_start..end], order, pos, true, rep);
                 rep.add(
                     Severity::Error,
                     Some(end as u64),
@@ -262,12 +267,12 @@ pub fn parse(d: &[u8], rep: &mut Report) -> Result<Parsed, String> {
                     Action::Corrected,
                     Some(format!("REC_LEN set to {}", p - body_start)),
                 );
-                push(&mut recs, typ, sub, &d[body_start..p], order, pos, rep);
+                push(&mut recs, typ, sub, &d[body_start..p], order, pos, false, rep);
                 pos = p;
             }
             (true, None) if end <= d.len() && decodes_cleanly(typ, sub, &d[body_start..end], order) => {
                 // The record is whole; what follows it is the damaged part and is handled on the next turn.
-                push(&mut recs, typ, sub, &d[body_start..end], order, pos, rep);
+                push(&mut recs, typ, sub, &d[body_start..end], order, pos, true, rep);
                 pos = end;
             }
             (true, None) if end > d.len() || !boundary_ok(d, end, order) => {
@@ -283,11 +288,11 @@ pub fn parse(d: &[u8], rep: &mut Report) -> Result<Parsed, String> {
                     Action::Truncated,
                     Some("the bytes that are present are kept".into()),
                 );
-                push(&mut recs, typ, sub, &d[body_start..], order, pos, rep);
+                push(&mut recs, typ, sub, &d[body_start..], order, pos, false, rep);
                 pos = d.len();
             }
             (true, None) => {
-                push(&mut recs, typ, sub, &d[body_start..end], order, pos, rep);
+                push(&mut recs, typ, sub, &d[body_start..end], order, pos, true, rep);
                 pos = end;
             }
             (_, Some(p)) => {
@@ -318,7 +323,7 @@ pub fn parse(d: &[u8], rep: &mut Report) -> Result<Parsed, String> {
             }
         }
     }
-    Ok(Parsed { recs, order, had_far })
+    Ok(Parsed { recs: recs.finish(), order, had_far })
 }
 
 /// Does this body hold exactly the fields of its record, with nothing cut off or left over?
@@ -332,7 +337,7 @@ fn code_name(typ: u8, sub: u8) -> String {
     lookup(typ, sub).map(|d| d.name.to_string()).unwrap_or_else(|| format!("{typ}.{sub}"))
 }
 
-fn push(recs: &mut Vec<Rec>, typ: u8, sub: u8, body: &[u8], order: Order, at: usize, rep: &mut Report) {
+fn push(recs: &mut crate::fold::Sink, typ: u8, sub: u8, body: &[u8], order: Order, at: usize, exact: bool, rep: &mut Report) {
     if lookup(typ, sub).is_none() {
         let custom = typ >= 200 || sub >= 200;
         let reserved = typ == 180 || typ == 181;
@@ -340,14 +345,51 @@ fn push(recs: &mut Vec<Rec>, typ: u8, sub: u8, body: &[u8], order: Order, at: us
             rep.add(Severity::Warning, Some(at as u64), &code_name(typ, sub), None, "STDF V4 p.6-7", "record type is not defined by the spec", Action::Kept, None);
         }
     }
-    let rec = decode(typ, sub, body, order, at as u64, rep);
-    recs.push(rec);
+    let mut rec = decode(typ, sub, body, order, at as u64, rep);
+    // Check the record now, while its values are held, so that a record that passes can be packed down to its bytes.
+    crate::record::complete(&mut rec, rep);
+    crate::check::check_values(&mut rec, rep);
+    rec.checked = true;
+    if !rec.repaired && crate::check::packable(&rec) {
+        rec.pack(body);
+    }
+    recs.add(rec, at, at + 4 + body.len(), exact);
 }
 
-/// Serialise records in the given byte order.
-pub fn write(recs: &[Rec], order: Order) -> Vec<u8> {
+/// Read the records of a stretch kept in the input, one at a time.
+pub fn for_each_in_run(data: &[u8], order: Order, run: &RunInfo, mut f: impl FnMut(Rec)) {
+    let mut pos = run.start;
+    while pos + 4 <= run.end {
+        let len = rd16(&data[pos..], order);
+        let (typ, sub) = (data[pos + 2], data[pos + 3]);
+        let mut scratch = Report::new("", "");
+        let rec = decode(typ, sub, &data[pos + 4..pos + 4 + len], order, pos as u64, &mut scratch);
+        f(rec);
+        pos += 4 + len;
+    }
+}
+
+/// Serialise records in the given byte order. `data` is the input the records were read from: stretches of records that
+/// were left in it are copied back as they are.
+pub fn write(recs: &[Rec], order: Order, data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     for r in recs {
+        if let Some(run) = &r.run {
+            if run.atdf.is_none() {
+                out.extend_from_slice(&data[run.start..run.end]);
+            } else {
+                // A stretch read from ATDF text: its records are read again and written in binary.
+                run.for_each(data, order, |x| push_record(&mut out, &x, order));
+            }
+            continue;
+        }
+        push_record(&mut out, r, order);
+    }
+    out
+}
+
+fn push_record(out: &mut Vec<u8>, r: &Rec, order: Order) {
+    {
         let body = encode(r, order);
         let len = body.len().min(65535);
         match order {
@@ -358,5 +400,4 @@ pub fn write(recs: &[Rec], order: Order) -> Vec<u8> {
         out.push(r.sub);
         out.extend_from_slice(&body[..len]);
     }
-    out
 }

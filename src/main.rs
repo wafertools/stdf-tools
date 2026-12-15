@@ -36,6 +36,7 @@ struct Args {
     synthesise: bool,
     drop_unknown: bool,
     drop_unclosed: bool,
+    no_fold: bool,
     jobs: usize,
     quiet: bool,
 }
@@ -53,6 +54,7 @@ fn parse_args() -> Result<Args, String> {
         synthesise: true,
         drop_unknown: false,
         drop_unclosed: false,
+        no_fold: false,
         jobs: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
         quiet: false,
     };
@@ -84,6 +86,7 @@ fn parse_args() -> Result<Args, String> {
             "--no-synthesise" => a.synthesise = false,
             "--drop-unknown" => a.drop_unknown = true,
             "--drop-unclosed-parts" => a.drop_unclosed = true,
+            "--no-fold" => a.no_fold = true,
             "-j" | "--jobs" => a.jobs = val("--jobs")?.parse::<usize>().map_err(|e| e.to_string())?.max(1),
             "-q" | "--quiet" => a.quiet = true,
             f if f.starts_with('-') && f.len() > 1 => return Err(format!("unknown option {f}")),
@@ -153,6 +156,7 @@ fn run_one(a: &Args, input: &Path) -> (i32, String, String) {
         synthesise: a.synthesise,
         drop_unknown: a.drop_unknown,
         drop_unclosed_parts: a.drop_unclosed,
+        fold_runs: !a.no_fold,
         to: a.to,
         audit_time: if a.atr { Some(now()) } else { None },
         ..Options::default()

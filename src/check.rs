@@ -212,11 +212,13 @@ pub struct Options {
     pub tool_name: String,
     /// Output format; `None` keeps the input's format.
     pub to: Option<crate::Format>,
+    /// Leave clean, well-paired parts in the input instead of holding their records. On unless a test turns it off.
+    pub fold_runs: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { synthesise: true, drop_unknown: false, drop_unclosed_parts: false, audit_time: None, tool_name: format!("stdf-repair {}", env!("CARGO_PKG_VERSION")), to: None }
+        Options { synthesise: true, drop_unknown: false, drop_unclosed_parts: false, audit_time: None, tool_name: format!("stdf-repair {}", env!("CARGO_PKG_VERSION")), to: None, fold_runs: true }
     }
 }
 
@@ -386,7 +388,7 @@ pub fn repair_sequence(mut recs: Vec<Rec>, order: Order, opts: &Options, rep: &m
     check_counts(&mut recs, &dropped, rep);
 
     if !recs.iter().any(|r| r.is("PCR")) && opts.synthesise {
-        let n = recs.iter().filter(|r| r.is("PRR")).count() as u64;
+        let n: u64 = recs.iter().flat_map(|r| r.prr_tally()).map(|(_, n)| n).sum();
         let mut p = new_rec("PCR");
         p.set("HEAD_NUM", Val::U(255));
         p.set("SITE_NUM", Val::U(255));
@@ -440,7 +442,12 @@ fn take_name(recs: &mut Vec<Rec>, name: &str) -> Vec<Rec> {
 }
 
 fn site_key(r: &Rec) -> (u64, u64) {
-    (r.u("HEAD_NUM").unwrap_or(0), r.u("SITE_NUM").unwrap_or(0))
+    r.site_key()
+}
+
+/// Records the sequence checks never read a value from, apart from head and site: the bulk of a large file.
+pub fn packable(r: &Rec) -> bool {
+    matches!(r.kind(), "PIR" | "PRR" | "PTR" | "MPR" | "FTR" | "GDR" | "DTR" | "BPS" | "EPS" | "TSR" | "HBR" | "SBR")
 }
 
 fn pair_parts(recs: &mut Vec<Rec>, opts: &Options, rep: &mut Report) -> Vec<(u64, u64)> {
@@ -454,7 +461,7 @@ fn pair_parts(recs: &mut Vec<Rec>, opts: &Options, rep: &mut Report) -> Vec<(u64
     let mut out: Vec<Rec> = Vec::with_capacity(recs.len());
     for r in recs.drain(..) {
         // Parts cannot stay open past the end of their wafer, or into the summary records (STDF V4 p.14).
-        if matches!(r.name().as_str(), "WIR" | "WRR" | "TSR" | "PCR" | "HBR" | "SBR" | "MRR") && !open.is_empty() {
+        if matches!(r.kind(), "WIR" | "WRR" | "TSR" | "PCR" | "HBR" | "SBR" | "MRR") && !open.is_empty() {
             let mut left: Vec<_> = open.drain().map(|(k, _)| k).collect();
             left.sort();
             for k in left {
@@ -485,9 +492,9 @@ fn pair_parts(recs: &mut Vec<Rec>, opts: &Options, rep: &mut Report) -> Vec<(u64
                     }
                 }
             }
-        } else if matches!(r.name().as_str(), "PTR" | "MPR" | "FTR") {
+        } else if matches!(r.kind(), "PTR" | "MPR" | "FTR") {
             let k = site_key(&r);
-            let default_only = r.is("PTR") && r.u("TEST_FLG").map(|f| f & 0x10 != 0).unwrap_or(false);
+            let default_only = r.is_default_only();
             if !open.contains_key(&k) && !default_only {
                 orphan.entry(k).or_insert(out.len());
             }
@@ -518,7 +525,7 @@ fn close_part(k: (u64, u64), out: &mut Vec<Rec>, opts: &Options, rep: &mut Repor
     dropped.push(k);
     let mut n = 0;
     for r in out[start..].iter_mut() {
-        if !r.dead && matches!(r.name().as_str(), "PIR" | "PTR" | "MPR" | "FTR") && site_key(r) == k {
+        if !r.dead && matches!(r.kind(), "PIR" | "PTR" | "MPR" | "FTR") && site_key(r) == k {
             r.dead = true;
             n += 1;
         }
@@ -566,8 +573,8 @@ fn pair_wafers(recs: &mut Vec<Rec>, opts: &Options, rep: &mut Report) {
     let mut prrs: HashMap<u64, u64> = HashMap::new(); // head -> PRRs seen
     let mut out: Vec<Rec> = Vec::with_capacity(recs.len());
     for r in recs.drain(..) {
-        if r.is("PRR") {
-            *prrs.entry(r.u("HEAD_NUM").unwrap_or(0)).or_default() += 1;
+        for ((h, _), n) in r.prr_tally() {
+            *prrs.entry(h).or_default() += n;
         }
         if r.is("WIR") {
             let h = r.u("HEAD_NUM").unwrap_or(0);
@@ -636,7 +643,7 @@ pub fn repair(recs: Vec<Rec>, order: Order, opts: &Options, rep: &mut Report) ->
     // Only this file's own issues count towards its audit trail record (several files may share one report).
     let first_issue = rep.issues.len();
     let mut recs = recs;
-    for r in recs.iter_mut() {
+    for r in recs.iter_mut().filter(|r| !r.checked) {
         crate::record::complete(r, rep);
         check_values(r, rep);
     }
@@ -664,7 +671,7 @@ pub fn repair(recs: Vec<Rec>, order: Order, opts: &Options, rep: &mut Report) ->
 /// file may count parts that were written to another file.
 fn check_counts(recs: &mut [Rec], dropped: &[(u64, u64)], rep: &mut Report) {
     const MISSING: u64 = 0xFFFF_FFFF;
-    let prr_keys: Vec<(u64, u64)> = recs.iter().filter(|r| r.is("PRR")).map(site_key).collect();
+    let prr_keys: Vec<((u64, u64), u64)> = recs.iter().flat_map(|r| r.prr_tally()).collect();
     let mut by_head_left: HashMap<u64, u64> = HashMap::new();
     for k in dropped {
         *by_head_left.entry(k.0).or_default() += 1;
@@ -673,8 +680,10 @@ fn check_counts(recs: &mut [Rec], dropped: &[(u64, u64)], rep: &mut Report) {
     for r in recs.iter_mut() {
         if r.is("WIR") {
             wafer_prrs.insert(r.u("HEAD_NUM").unwrap_or(0), 0);
-        } else if r.is("PRR") {
-            *wafer_prrs.entry(r.u("HEAD_NUM").unwrap_or(0)).or_default() += 1;
+        } else if r.is("PRR") || r.run.is_some() {
+            for ((h, _), n) in r.prr_tally() {
+                *wafer_prrs.entry(h).or_default() += n;
+            }
         } else if r.is("WRR") {
             let h = r.u("HEAD_NUM").unwrap_or(0);
             let actual = wafer_prrs.get(&h).copied().unwrap_or(0);
@@ -697,7 +706,7 @@ fn check_counts(recs: &mut [Rec], dropped: &[(u64, u64)], rep: &mut Report) {
     for r in recs.iter_mut().filter(|r| r.is("PCR")) {
         let (h, st) = site_key(r);
         let matches = |k: &(u64, u64)| (h == 255 || k.0 == h) && (st == 255 || k.1 == st);
-        let actual = prr_keys.iter().filter(|k| matches(k)).count() as u64;
+        let actual: u64 = prr_keys.iter().filter(|(k, _)| matches(k)).map(|(_, n)| n).sum();
         let Some(v) = r.u("PART_CNT").filter(|v| *v != MISSING) else { continue };
         if v == actual {
             continue;
@@ -722,13 +731,13 @@ fn check_counts(recs: &mut [Rec], dropped: &[(u64, u64)], rep: &mut Report) {
 /// ordinary repair, which drops a stray second FAR or MIR.
 pub fn split_streams(recs: Vec<Rec>, rep: &mut Report) -> Vec<Vec<Rec>> {
     let mut groups: Vec<Vec<Rec>> = vec![Vec::new()];
-    for i in 0..recs.len() {
-        let r = &recs[i];
-        let cur = groups.last().unwrap();
-        let has_mrr = cur.iter().any(|x| x.is("MRR"));
+    // What the current file holds so far, tracked as records go in so the whole input is read once.
+    let (mut has_mrr, mut has_head) = (false, false);
+    let next_mir: Vec<bool> = (0..recs.len()).map(|i| recs.get(i + 1).map(|n| n.is("MIR")).unwrap_or(false)).collect();
+    for (i, r) in recs.into_iter().enumerate() {
         let real_far = r.is("FAR") && matches!(r.u("CPU_TYPE"), Some(1) | Some(2)) && r.u("STDF_VER") == Some(4);
-        let next_mir = recs.get(i + 1).map(|n| n.is("MIR")).unwrap_or(false);
-        let starts = !cur.is_empty() && ((real_far && (has_mrr || next_mir) && cur.iter().any(|x| x.is("MIR") || x.is("FAR"))) || (r.is("MIR") && has_mrr));
+        let started = groups.last().map(|g| !g.is_empty()).unwrap_or(false);
+        let starts = started && ((real_far && (has_mrr || next_mir[i]) && has_head) || (r.is("MIR") && has_mrr));
         if starts {
             rep.add(
                 Severity::Info,
@@ -741,8 +750,12 @@ pub fn split_streams(recs: Vec<Rec>, rep: &mut Report) -> Vec<Vec<Rec>> {
                 Some("written as a separate file".into()),
             );
             groups.push(Vec::new());
+            has_mrr = false;
+            has_head = false;
         }
-        groups.last_mut().unwrap().push(recs[i].clone());
+        has_mrr |= r.is("MRR");
+        has_head |= r.is("MIR") || r.is("FAR");
+        groups.last_mut().unwrap().push(r);
     }
     groups
 }

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stdf-repair</title>
+<meta name="description" content="Repair damaged or incomplete STDF and ATDF test data files in your browser. Files stay on your computer.">
+<link rel="icon" href="assets/favicon.ico" sizes="any">
+<link rel="icon" href="assets/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="icon" href="assets/favicon-16.png" type="image/png" sizes="16x16">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<meta name="theme-color" content="#262628">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <img src="assets/wafertools-icon-24.svg" width="24" height="24" alt="">
+  <h1>stdf-repair</h1>
+  <span class="tag">STDF V4 and V4-2007, ATDF</span>
+  <span class="grow"></span>
+  <span class="private">Your files stay on this computer.</span>
+</header>
+
+<main id="start">
+  <label id="drop" tabindex="0">
+    <input id="pick" type="file" multiple hidden>
+    <strong>Drop STDF or ATDF files here</strong>
+    <span>or click to choose files. Compressed files (.gz, .bz2) are fine.</span>
+  </label>
+  <div id="warn" class="notice" hidden></div>
+
+  <fieldset>
+    <legend>Options</legend>
+    <label class="row">Output format
+      <select id="o-to">
+        <option value="keep">Same as the input</option>
+        <option value="stdf">STDF</option>
+        <option value="atdf">ATDF</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="o-synth" checked> Add records the file is missing (FAR, MIR, PIR, PRR, WIR, WRR, PCR, MRR)</label>
+    <label><input type="checkbox" id="o-unclosed"> Remove parts that never finished, instead of closing them</label>
+    <label><input type="checkbox" id="o-unknown"> Remove records with unknown types</label>
+    <label><input type="checkbox" id="o-atr" checked> Add an audit record (ATR) when the file changes</label>
+    <p class="hint">Every repair follows the STDF or ATDF specification, and the report names the section. A value the
+    specification cannot express is written as a marked placeholder, never as a measurement.</p>
+  </fieldset>
+</main>
+
+<main id="results" hidden>
+  <aside>
+    <button id="again" class="link">&larr; Choose other files</button>
+    <ul id="files"></ul>
+    <button id="zip" hidden>Download all as zip</button>
+  </aside>
+  <section id="detail"></section>
+</main>
+
+<div id="busy" hidden role="status"><span id="busy-text">Working&hellip;</span></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

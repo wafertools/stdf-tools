@@ -228,7 +228,14 @@ fn parse_ty(s: &str) -> Ty {
     }
 }
 
-/// Parse a layout string. Done once per record decode; layouts are short.
+/// The parsed layout of a record type, built once and shared by every record of that type.
+pub fn fields_of(def: &'static RecDef) -> &'static [Field] {
+    static TABLE: std::sync::OnceLock<std::collections::HashMap<(u8, u8), Vec<Field>>> = std::sync::OnceLock::new();
+    let t = TABLE.get_or_init(|| RECORDS.iter().map(|d| ((d.typ, d.sub), parse_fields(d.fields.unwrap_or("")))).collect());
+    t.get(&(def.typ, def.sub)).map(|v| v.as_slice()).unwrap_or(&[])
+}
+
+/// Parse a layout string.
 pub fn parse_fields(spec: &'static str) -> Vec<Field> {
     spec.split_whitespace()
         .map(|tok| {
