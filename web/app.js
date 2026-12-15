@@ -206,7 +206,7 @@ function select(id, tab = 'Issues') {
 
   const tabs = el('div', { role: 'tablist' });
   const body = el('div');
-  const views = { Issues: () => issuesView(res, (p, i, field) => { entry.pos = { piece: p, from: Math.floor(i / 50) * 50 }; entry.focus = { piece: p, index: i, field }; open('Records'); }), Records: () => recordsView(id, entry), Report: () => reportView(id, res), 'Original file': () => originalView(file) };
+  const views = { Issues: () => issuesView(res, (p, i, field) => { entry.q = { kind: '', text: '' }; entry.pos = { piece: p, from: Math.floor(i / 50) * 50 }; entry.focus = { piece: p, index: i, field }; open('Records'); }), Records: () => recordsView(id, entry), Report: () => reportView(id, res), 'Original file': () => originalView(file) };
   const open = (name) => {
     [...tabs.children].forEach((t) => t.setAttribute('aria-selected', String(t.textContent === name)));
     body.textContent = '';
@@ -338,23 +338,35 @@ function recordsView(id, entry) {
     get piece() { return piece; },
     entry, id, fail,
   };
+  let seq = 0;
   // Before the list is drawn again, note which record is at the top of the window and how far down it is.
   let anchor = null;
   const keepPlace = () => {
-    const bar = document.querySelector('.pager')?.getBoundingClientRect().bottom ?? 0;
+    const bar = document.querySelector('.bar')?.getBoundingClientRect().bottom ?? 0;
     for (const c of list.children) {
       const b = c.getBoundingClientRect();
       if (b.bottom > bar) { anchor = { i: c.dataset.i, top: b.top }; break; }
     }
   };
   const load = async () => {
-    const { data } = await ask({ type: 'records', id, piece, from, count: PAGE, edit: ctx.editing });
+    const mine = ++seq;
+    const on = searching();
+    if (on) { info.textContent = 'Searching…'; prev.disabled = next.disabled = true; }
+    const res = on ? await ask({ type: 'found', id, piece, kind: q.kind, text: q.text, from, count: PAGE, edit: ctx.editing })
+      : await ask({ type: 'records', id, piece, from, count: PAGE, edit: ctx.editing });
+    if (mine !== seq) return; // a newer request has been made since
+    const { data } = res;
     entry.pos = { piece, from };
     list.textContent = '';
-    info.textContent = `Records ${data.total ? from + 1 : 0}–${Math.min(from + PAGE, data.total)} of ${data.total}`;
+    const more = on && res.capped ? '+' : '';
+    info.textContent = on
+      ? (data.total ? `Matches ${from + 1}–${Math.min(from + PAGE, data.total)} of ${data.total.toLocaleString('en-GB')}${more}` : 'No records match')
+      : `Records ${data.total ? from + 1 : 0}–${Math.min(from + PAGE, data.total)} of ${data.total}`;
     prev.disabled = from <= 0;
     next.disabled = from + PAGE >= data.total;
+    ctx.inSearch = on;
     for (const r of data.records) list.append(recordView(r, ctx));
+    if (on && q.text.trim()) highlight(list, q.text);
     // The field an issue is about stays outlined while the view is drawn again, for instance when Edit is switched.
     if (entry.bad && entry.bad.piece === piece && !entry.focus) {
       const c = list.querySelector(`[data-i="${entry.bad.index}"]`);
@@ -384,11 +396,55 @@ function recordsView(id, entry) {
   prev.onclick = () => { from = Math.max(0, from - PAGE); load(); };
   next.onclick = () => { from += PAGE; load(); };
   jump.onchange = () => { from = Math.max(0, (parseInt(jump.value, 10) || 1) - 1); load(); };
-  if (sel) sel.onchange = () => { piece = +sel.value; from = 0; load(); };
+  if (sel) sel.onchange = () => { piece = +sel.value; from = 0; loadTypes(); load(); };
+  // Search: a record type and text. The text matches field names and values; FIELD=text matches only that field.
+  const q = entry.q || (entry.q = { kind: '', text: '' });
+  const kindSel = el('select', { 'aria-label': 'Record type' }, el('option', { value: '' }, 'All records'));
+  const finder = el('input', { type: 'search', class: 'find', placeholder: 'Find in records, or FIELD=value', 'aria-label': 'Find in records', value: q.text });
+  const clear = el('button', { type: 'button', class: 'small' }, 'Clear search');
+  const loadTypes = async () => {
+    const { data } = await ask({ type: 'types', id, piece });
+    kindSel.textContent = '';
+    kindSel.append(el('option', { value: '' }, 'All records'), ...data.map(([n, c]) => el('option', { value: n }, `${n} (${c.toLocaleString('en-GB')})`)));
+    if (![...kindSel.options].some((o) => o.value === q.kind)) q.kind = '';
+    kindSel.value = q.kind;
+  };
+  const searching = () => !!(q.kind || q.text.trim());
+  const search = () => { q.kind = kindSel.value; q.text = finder.value; from = 0; clear.hidden = !searching(); load(); };
+  let timer = 0;
+  kindSel.onchange = search;
+  finder.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(search, 300); });
+  finder.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(timer); search(); } else if (e.key === 'Escape' && finder.value) { finder.value = ''; search(); } });
+  clear.onclick = () => { finder.value = ''; kindSel.value = ''; search(); };
+  clear.hidden = !searching();
   wrap.append(el('p', { class: 'hint' }, 'Values the tool wrote are highlighted orange and say what they are. A placeholder is not a measurement. Values you changed are highlighted blue.'),
-    el('div', { class: 'pager' }, ...(sel ? [sel] : []), prev, next, info, el('span', { class: 'grow' }), editLabel, el('label', {}, hide, ' Hide missing fields'), 'Go to', jump), errs, list);
+    el('div', { class: 'bar' },
+      el('div', { class: 'pager' }, ...(sel ? [sel] : []), prev, next, info, el('span', { class: 'grow' }), editLabel, el('label', {}, hide, ' Hide missing fields'), 'Go to', jump),
+      el('div', { class: 'pager' }, kindSel, finder, clear)),
+    errs, list);
+  loadTypes();
   load();
   return wrap;
+}
+
+// Wrap each match of the search text in <mark>, in the field names and values of the records shown.
+function highlight(root, text) {
+  const t = text.includes('=') && !/\s/.test(text.split('=')[0]) ? text.split('=').slice(1).join('=').trim() : text.trim();
+  if (!t) return;
+  const low = t.toLowerCase();
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.parentElement.closest('.fields') && !n.parentElement.closest('button, input') && n.nodeValue.toLowerCase().includes(low) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT) });
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const n of nodes) {
+    const s = n.nodeValue, l = s.toLowerCase(), frag = document.createDocumentFragment();
+    let i = 0, j;
+    while ((j = l.indexOf(low, i)) >= 0) {
+      frag.append(s.slice(i, j), el('mark', {}, s.slice(j, j + low.length)));
+      i = j + low.length;
+    }
+    frag.append(s.slice(i));
+    n.replaceWith(frag);
+  }
 }
 
 function recordView(r, ctx) {
@@ -399,6 +455,11 @@ function recordView(r, ctx) {
     const b = el('button', { type: 'button', class: 'small' }, 'Delete record');
     b.onclick = () => applyNow(ctx.entry, ctx.id, ctx.piece, `${r.i}\tdelete\t\t`, ctx.fail);
     head.append(el('span', { class: 'grow' }), b);
+  }
+  if (ctx.inSearch) {
+    const where = el('button', { type: 'button', class: 'small', title: 'Clear the search and show this record among the others' }, 'Show in context');
+    where.onclick = () => { const e = ctx.entry; e.q = { kind: '', text: '' }; e.pos = { piece: ctx.piece, from: Math.floor(r.i / 50) * 50 }; e.focus = { piece: ctx.piece, index: r.i }; select(ctx.id, 'Records'); };
+    head.append(...(ctx.editing ? [] : [el('span', { class: 'grow' })]), where);
   }
   if (r.raw) { card.append(el('div', { class: 'dim' }, r.raw)); return card; }
   const fields = el('div', { class: 'fields' });

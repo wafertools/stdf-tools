@@ -243,3 +243,23 @@ fn folding_runs_gives_the_same_result() {
         same("two files", &two);
     }
 }
+
+/// HEAD_NUM 255 is the summary for all test sites, whatever SITE_NUM holds (STDF V4 p.22), so its PART_CNT is
+/// compared with every PRR in the file.
+#[test]
+fn a_summary_pcr_counts_every_site() {
+    for e in [E::Le, E::Be] {
+        let mut v = valid_records(e);
+        let pcr = v.iter_mut().find(|r| r[2] == 1 && r[3] == 30).expect("the fixture has a PCR");
+        assert_eq!(pcr[4], 255, "the fixture's PCR is a summary");
+        pcr[5] = 0; // SITE_NUM
+        let (_, rep) = repair(&v.concat());
+        assert!(rep.issues.iter().all(|i| i.field.as_deref() != Some("PART_CNT")), "{:?}", rep.issues);
+        // A count that is wrong is still reported.
+        let pcr = v.iter_mut().find(|r| r[2] == 1 && r[3] == 30).unwrap();
+        let off = if e == E::Le { 6 } else { 6 };
+        pcr[off..off + 4].copy_from_slice(&match e { E::Le => 99u32.to_le_bytes(), E::Be => 99u32.to_be_bytes() });
+        let (_, rep) = repair(&v.concat());
+        assert!(rep.issues.iter().any(|i| i.field.as_deref() == Some("PART_CNT")), "{:?}", rep.issues);
+    }
+}

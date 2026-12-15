@@ -723,7 +723,8 @@ fn check_counts(recs: &mut [Rec], dropped: &[(u64, u64)], rep: &mut Report) {
     let mut left: Vec<(u64, u64)> = dropped.to_vec();
     for r in recs.iter_mut().filter(|r| r.is("PCR")) {
         let (h, st) = site_key(r);
-        let matches = |k: &(u64, u64)| (h == 255 || k.0 == h) && (st == 255 || k.1 == st);
+        // HEAD_NUM 255 is the summary for all test sites, whatever SITE_NUM holds (STDF V4 p.22).
+        let matches = |k: &(u64, u64)| h == 255 || (k.0 == h && (st == 255 || k.1 == st));
         let actual: u64 = prr_keys.iter().filter(|(k, _)| matches(k)).map(|(_, n)| n).sum();
         let Some(v) = r.u("PART_CNT").filter(|v| *v != MISSING) else { continue };
         if v == actual {

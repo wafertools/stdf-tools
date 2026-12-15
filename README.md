@@ -110,6 +110,14 @@ cd web && python3 -m http.server 8000
 Then open `http://localhost:8000`. A browser tab can use at most 4 GB of memory, so files over 3 GB are refused and
 the page asks for confirmation above 1 GB. The icons are the wafertools icons.
 
+### Searching records
+
+The bar above the records has a record-type menu (with the number of records of each type) and a text box. The text
+finds records whose field names or values contain it, ignoring case. Dates are matched as shown, and flag bytes by their
+meaning, so `timeout` finds the flag bytes that have that bit set. `FIELD=value` matches that field only, for example
+`HARD_BIN=40000`. Only the matching records are listed, with the matched text highlighted, and **Show in context** on
+each opens the full list at that record. A search stops at 10,000 matches and says so.
+
 ### Editing records
 
 Tick **Edit** on the Records tab to change values in the repaired file.

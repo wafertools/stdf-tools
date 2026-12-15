@@ -107,39 +107,179 @@ pub fn index_issues(recs: &[Rec], data: &[u8], order: Order, issues: &[Issue]) -
 /// `count` records starting at `from`, as `{"total":N,"records":[...]}`.
 /// With `edit`, each field also says what it accepts (`h`) and, if it cannot be edited, why (`ro`).
 pub fn records_json(recs: &[Rec], data: &[u8], order: Order, marks: &[Mark], from: usize, count: usize, edit: bool) -> String {
+    let total: u64 = recs.iter().map(|r| r.count()).sum();
+    list_json(recs, data, order, marks, edit, |n| n >= from && n < from + count, from + count, &format!("\"total\":{total}"), &|lo, hi| lo < from + count && hi > from)
+}
+
+/// The records at the given positions (sorted), as `{"total":N,"records":[...]}` with N the number of positions.
+pub fn records_at_json(recs: &[Rec], data: &[u8], order: Order, marks: &[Mark], idx: &[u32], edit: bool) -> String {
+    let stop = idx.last().map(|&x| x as usize + 1).unwrap_or(0);
+    // Does any wanted position lie in [lo, hi)?
+    let any = |lo: usize, hi: usize| {
+        let k = idx.partition_point(|&x| (x as usize) < lo);
+        idx.get(k).map(|&x| (x as usize) < hi).unwrap_or(false)
+    };
+    list_json(recs, data, order, marks, edit, |n| idx.binary_search(&(n as u32)).is_ok(), stop, &format!("\"total\":{}", idx.len()), &any)
+}
+
+/// Writes the records for which `want` holds. Stretches that hold none of them (`any` says) are not read.
+fn list_json(recs: &[Rec], data: &[u8], order: Order, marks: &[Mark], edit: bool, want: impl Fn(usize) -> bool, stop: usize, head: &str, any: &dyn Fn(usize, usize) -> bool) -> String {
     let mut by_idx: HashMap<usize, Vec<&Mark>> = HashMap::new();
     for m in marks {
         by_idx.entry(m.index).or_default().push(m);
     }
     let (field_marks, rec_marks) = (&by_idx, &by_idx);
-    let total: u64 = recs.iter().map(|r| r.count()).sum();
     let mut o = String::new();
-    let _ = write!(o, "{{\"total\":{total},\"records\":[");
+    let _ = write!(o, "{{{head},\"records\":[");
     let mut n = 0usize; // index of the next record in the whole list, runs expanded
     let mut first = true;
     for r in recs {
-        if n >= from + count {
+        if n >= stop {
             break;
         }
         let c = r.count() as usize;
-        if n + c <= from {
+        if !any(n, n + c) {
             n += c;
             continue;
         }
         if let Some(run) = &r.run {
             run.for_each(data, order, |x| {
-                if n >= from && n < from + count {
+                if want(n) {
                     one(&mut o, &x, n, &mut first, field_marks, rec_marks, edit);
                 }
                 n += 1;
             });
         } else {
-            one(&mut o, &r.unpacked(order), n, &mut first, field_marks, rec_marks, edit);
+            if want(n) {
+                one(&mut o, &r.unpacked(order), n, &mut first, field_marks, rec_marks, edit);
+            }
             n += 1;
         }
     }
     o.push_str("]}");
     o
+}
+
+// ---- searching ------------------------------------------------------------------------------------------------
+
+/// What a search asks for: a record type, and text that must appear in a field name or value, or `FIELD=text`.
+pub struct Query {
+    kind: Option<String>,
+    field: Option<String>,
+    text: String,
+}
+
+impl Query {
+    pub fn new(kind: &str, text: &str) -> Query {
+        let t = text.trim();
+        let (field, text) = match t.split_once('=') {
+            Some((f, v)) if !f.trim().is_empty() && !f.contains(char::is_whitespace) => (Some(f.trim().to_ascii_lowercase()), v.trim()),
+            _ => (None, t),
+        };
+        Query { kind: if kind.is_empty() { None } else { Some(kind.to_string()) }, field, text: text.to_lowercase() }
+    }
+
+    /// The text a field shows, for matching: its value, and for a date or a flag byte what is shown next to it.
+    fn value_text(f: &crate::layout::Field, v: &Val, rec: &Rec) -> String {
+        let elem = f.array.map(|(t, _)| t).unwrap_or(f.ty);
+        let mut s = show(v, elem);
+        if let (true, Val::U(t)) = (crate::time::is_time(f), v) {
+            s.push(' ');
+            s.push_str(&crate::time::show(*t));
+        }
+        if let (Some(table), Val::B(b)) = (crate::flags::bits(rec.kind(), f.name), v) {
+            if let Some(&x) = b.first() {
+                s.push(' ');
+                s.push_str(&crate::flags::describe(table, x));
+            }
+        }
+        s.to_lowercase()
+    }
+
+    pub fn matches(&self, r: &Rec) -> bool {
+        if let Some(k) = &self.kind {
+            if r.name() != *k {
+                return false;
+            }
+        }
+        if self.text.is_empty() && self.field.is_none() {
+            return true;
+        }
+        if self.field.is_none() && r.name().to_lowercase().contains(&self.text) {
+            return true;
+        }
+        for (i, f) in r.fields.iter().enumerate() {
+            let Some(v) = r.vals.get(i).and_then(|v| v.as_ref()) else { continue };
+            if f.optional() && f.array.is_none() && f.miss != crate::layout::Miss::Bit && *v == crate::record::missing_val(f) {
+                continue;
+            }
+            match &self.field {
+                Some(name) => {
+                    if f.name.eq_ignore_ascii_case(name) && Self::value_text(f, v, r).contains(&self.text) {
+                        return true;
+                    }
+                }
+                None => {
+                    if f.name.to_lowercase().contains(&self.text) || Self::value_text(f, v, r).contains(&self.text) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Positions (in the whole list, runs expanded) of the records that match, up to `limit`; and whether there were more.
+pub fn search(recs: &[Rec], data: &[u8], order: Order, q: &Query, limit: usize) -> (Vec<u32>, bool) {
+    let mut out: Vec<u32> = Vec::new();
+    let mut capped = false;
+    let mut n = 0usize;
+    'all: for r in recs {
+        if let Some(run) = &r.run {
+            let mut stop = false;
+            run.for_each(data, order, |x| {
+                if !stop && q.matches(&x) {
+                    if out.len() >= limit {
+                        capped = true;
+                        stop = true;
+                    } else {
+                        out.push(n as u32);
+                    }
+                }
+                n += 1;
+            });
+            if capped {
+                break 'all;
+            }
+        } else {
+            if q.matches(&r.unpacked(order)) {
+                if out.len() >= limit {
+                    capped = true;
+                    break 'all;
+                }
+                out.push(n as u32);
+            }
+            n += 1;
+        }
+    }
+    (out, capped)
+}
+
+/// The record types in the list and how many records each has, in the order they first appear.
+pub fn record_types(recs: &[Rec], data: &[u8], order: Order) -> Vec<(String, u64)> {
+    let mut out: Vec<(String, u64)> = Vec::new();
+    let mut add = |name: String| match out.iter_mut().find(|(n, _)| *n == name) {
+        Some(e) => e.1 += 1,
+        None => out.push((name, 1)),
+    };
+    for r in recs {
+        match &r.run {
+            Some(run) => run.for_each(data, order, |x| add(x.name())),
+            None => add(r.name()),
+        }
+    }
+    out
 }
 
 fn one(o: &mut String, r: &Rec, n: usize, first: &mut bool, field_marks: &HashMap<usize, Vec<&Mark>>, rec_marks: &HashMap<usize, Vec<&Mark>>, edit: bool) {

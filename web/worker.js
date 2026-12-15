@@ -24,6 +24,12 @@ self.onmessage = async (e) => {
     } else if (m.type === 'records') {
       const r = results.get(m.id);
       self.postMessage({ type: 'records', id: m.id, req: m.req, data: JSON.parse(r.records_json(m.piece, m.from, m.count, !!m.edit)) });
+    } else if (m.type === 'types') {
+      self.postMessage({ type: 'types', id: m.id, req: m.req, data: JSON.parse(results.get(m.id).record_types(m.piece)) });
+    } else if (m.type === 'found') {
+      const r = results.get(m.id);
+      const s = JSON.parse(r.search(m.piece, m.kind, m.text));
+      self.postMessage({ type: 'found', id: m.id, req: m.req, data: JSON.parse(r.found_json(m.piece, m.from, m.count, !!m.edit)), capped: s.capped });
     } else if (m.type === 'piece') {
       const bytes = results.get(m.id).piece(m.piece);
       self.postMessage({ type: 'piece', id: m.id, req: m.req, bytes }, [bytes.buffer]);

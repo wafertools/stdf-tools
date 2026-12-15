@@ -29,9 +29,16 @@ pub struct Repaired {
     /// For each piece: the values the tool or the person editing wrote, by record position.
     marks: Vec<Vec<Mark>>,
     before: Option<Before>,
+    /// The last search: (file, record type, text) and the positions it found.
+    found: Option<(usize, String, String, Vec<u32>, bool)>,
+    /// Record types of one file, as JSON.
+    types: Option<(usize, String)>,
     format: Format,
     ext: &'static str,
 }
+
+/// The most matches a search keeps.
+const SEARCH_LIMIT: usize = 10_000;
 
 fn summary(r: &crate::report::Report) -> [u64; 5] {
     [r.records_read, r.records_written, r.records_repaired, r.records_dropped, r.records_synthesised]
@@ -75,6 +82,54 @@ impl Repaired {
                 inspect::records_json(g, &self.datas[self.src[i]], self.out.order, &self.marks[i], from, count, edit)
             }
             None => "{\"total\":0,\"records\":[]}".into(),
+        }
+    }
+
+    /// The record types of piece `i` with their counts, as `[[name, count], ...]`.
+    pub fn record_types(&mut self, i: usize) -> String {
+        if let Some((p, j)) = &self.types {
+            if *p == i {
+                return j.clone();
+            }
+        }
+        let j = match self.out.groups.get(i) {
+            Some(g) => {
+                let t = inspect::record_types(g, &self.datas[self.src[i]], self.out.order);
+                format!("[{}]", t.iter().map(|(n, c)| format!("[{},{c}]", crate::report::jstr(n))).collect::<Vec<_>>().join(","))
+            }
+            None => "[]".into(),
+        };
+        self.types = Some((i, j.clone()));
+        j
+    }
+
+    /// Search piece `i`: `kind` is a record type or empty, `text` is searched for in field names and values (or
+    /// `FIELD=text`). Answers `{"count":N,"capped":bool}`; `found_json` then pages the matches.
+    pub fn search(&mut self, i: usize, kind: &str, text: &str) -> String {
+        if let Some((p, k, t, idx, capped)) = &self.found {
+            if *p == i && k == kind && t == text {
+                return format!("{{\"count\":{},\"capped\":{capped}}}", idx.len());
+            }
+        }
+        let Some(g) = self.out.groups.get(i) else { return "{\"count\":0,\"capped\":false}".into() };
+        let q = inspect::Query::new(kind, text);
+        let (idx, capped) = inspect::search(g, &self.datas[self.src[i]], self.out.order, &q, SEARCH_LIMIT);
+        let r = format!("{{\"count\":{},\"capped\":{capped}}}", idx.len());
+        self.found = Some((i, kind.to_string(), text.to_string(), idx, capped));
+        r
+    }
+
+    /// `count` of the records the last search found, from the `from`th, as JSON like `records_json`.
+    pub fn found_json(&self, i: usize, from: usize, count: usize, edit: bool) -> String {
+        match (&self.found, self.out.groups.get(i)) {
+            (Some((p, _, _, idx, capped)), Some(g)) if *p == i => {
+                let end = (from + count).min(idx.len());
+                let page = if from < end { &idx[from..end] } else { &idx[0..0] };
+                let j = inspect::records_at_json(g, &self.datas[self.src[i]], self.out.order, &self.marks[i], page, edit);
+                // The total is the number of matches, not the page.
+                j.replacen(&format!("\"total\":{}", page.len()), &format!("\"total\":{},\"capped\":{capped}", idx.len()), 1)
+            }
+            _ => "{\"total\":0,\"capped\":false,\"records\":[]}".into(),
         }
     }
 
@@ -205,6 +260,8 @@ impl Repaired {
         self.out.report.records_repaired = s[2];
         self.out.report.records_dropped = s[3];
         self.out.report.records_synthesised = s[4];
+        self.found = None;
+        self.types = None;
         if self.before.is_none() {
             self.before = Some(was);
         }
@@ -213,6 +270,8 @@ impl Repaired {
 
     /// Undo every applied edit.
     pub fn revert(&mut self) {
+        self.found = None;
+        self.types = None;
         if let Some(b) = self.before.take() {
             self.out.pieces = b.pieces;
             self.out.groups = b.groups;
@@ -272,5 +331,5 @@ pub fn repair(name: &str, data: &[u8], format: &str, to: &str, synthesise: bool,
     for (issue, k, idx) in links {
         out.report.issues[issue].link = Some((k, idx));
     }
-    Repaired { out, datas: vec![bytes], src: vec![0; n], marks, before: None, format, ext }
+    Repaired { out, datas: vec![bytes], src: vec![0; n], marks, before: None, found: None, types: None, format, ext }
 }

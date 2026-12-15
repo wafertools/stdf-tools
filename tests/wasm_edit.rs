@@ -68,3 +68,41 @@ fn issues_link_to_their_records_and_the_links_survive_edits() {
     r.revert();
     assert_eq!(linked(&r), before);
 }
+
+fn found(r: &mut Repaired, kind: &str, text: &str) -> (usize, String) {
+    let s = r.search(0, kind, text);
+    let n: usize = s.split("\"count\":").nth(1).unwrap().split(',').next().unwrap().parse().unwrap();
+    (n, r.found_json(0, 0, 50, false))
+}
+
+#[test]
+fn search_by_record_type_and_text() {
+    let mut r = start();
+    let types = r.record_types(0);
+    assert!(types.contains("[\"PTR\",") && types.contains("[\"MIR\",1]"), "{types}");
+    let total: usize = r.records_json(0, 0, 0, false).split("\"total\":").nth(1).unwrap().split(',').next().unwrap().parse().unwrap();
+
+    // No filter finds every record; a type finds just that type, with the record's real number.
+    assert_eq!(found(&mut r, "", "").0, total);
+    let (n, j) = found(&mut r, "PTR", "");
+    assert!(n >= 2 && j.matches("\"name\":\"PTR\"").count() == n && !j.contains("\"name\":\"PRR\""), "{n}");
+    assert!(j.starts_with(&format!("{{\"total\":{n},")));
+
+    // Text matches a record name, a field name, a value, a flag's meaning and a date; case does not matter.
+    assert!(found(&mut r, "", "lot1").0 >= 1);
+    assert!(found(&mut r, "", "LOT_ID").0 >= 1);
+    assert_eq!(found(&mut r, "MIR", "lot_id=LOT1").0, 1);
+    assert_eq!(found(&mut r, "MIR", "lot_id=nothere").0, 0);
+    assert!(found(&mut r, "", "2023-11-14").0 >= 1, "a date is matched in readable form");
+    assert!(found(&mut r, "", "test completed with no pass/fail").0 <= 1);
+    // A nonsense record type or text finds nothing, and a page past the end is empty.
+    assert_eq!(found(&mut r, "ZZZ", "").0, 0);
+    assert!(r.found_json(0, 1000, 50, false).contains("\"records\":[]"));
+
+    // An edit clears the search, so a stale list is never shown.
+    let _ = found(&mut r, "PTR", "");
+    let ptr = ptr_index(&r)[0];
+    r.apply_edits(0, &format!("{ptr}\tset\tTEST_TXT\tzzz"), true, false, false, false, 0).unwrap();
+    assert!(r.found_json(0, 0, 50, false).contains("\"total\":0"));
+    assert_eq!(found(&mut r, "", "zzz").0, 1);
+}
