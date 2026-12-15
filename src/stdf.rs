@@ -388,7 +388,7 @@ pub fn write(recs: &[Rec], order: Order, data: &[u8]) -> Vec<u8> {
     out
 }
 
-fn push_record(out: &mut Vec<u8>, r: &Rec, order: Order) {
+pub(crate) fn push_record(out: &mut Vec<u8>, r: &Rec, order: Order) {
     {
         let body = encode(r, order);
         let len = body.len().min(65535);

@@ -1,16 +1,40 @@
 //! The browser build: the same repair, called from JavaScript (see `web/`).
 
 use crate::check::Options;
-use crate::{decompress, inspect, repair_bytes, Format, Outcome};
+use crate::record::Rec;
+use crate::inspect::{index_issues, resolve, Mark};
+use crate::report::{Action, Issue};
+use crate::{decompress, edit, inspect, repair_bytes, Format, Outcome};
 use wasm_bindgen::prelude::*;
+
+/// What `revert` brings back: the result as it was before the first edit.
+struct Before {
+    pieces: Vec<Vec<u8>>,
+    groups: Vec<Vec<Rec>>,
+    src: Vec<usize>,
+    marks: Vec<Vec<Mark>>,
+    issues: Vec<Issue>,
+    summary: [u64; 5],
+    datas: usize,
+}
 
 /// One repaired input. Large byte arrays are copied out one piece at a time.
 #[wasm_bindgen]
 pub struct Repaired {
     out: Outcome,
-    /// The input after decompression: stretches of records that were left in it are read from here.
-    data: Vec<u8>,
+    /// Buffers that stretches of records were left in: the input after decompression, then each edited file.
+    datas: Vec<Vec<u8>>,
+    /// For each piece, which buffer its stretches are read from.
+    src: Vec<usize>,
+    /// For each piece: the values the tool or the person editing wrote, by record position.
+    marks: Vec<Vec<Mark>>,
+    before: Option<Before>,
+    format: Format,
     ext: &'static str,
+}
+
+fn summary(r: &crate::report::Report) -> [u64; 5] {
+    [r.records_read, r.records_written, r.records_repaired, r.records_dropped, r.records_synthesised]
 }
 
 #[wasm_bindgen]
@@ -35,15 +59,172 @@ impl Repaired {
     pub fn piece(&self, i: usize) -> Vec<u8> {
         self.out.pieces.get(i).cloned().unwrap_or_default()
     }
+    /// The size in bytes of piece `i`.
+    pub fn piece_size(&self, i: usize) -> usize {
+        self.out.pieces.get(i).map(|p| p.len()).unwrap_or(0)
+    }
     /// "stdf" or "atdf": what the pieces are.
     pub fn extension(&self) -> String {
         self.ext.to_string()
     }
     /// `count` records of piece `i` starting at `from`, as JSON with each value as text and a mark on each value the tool wrote.
-    pub fn records_json(&self, i: usize, from: usize, count: usize) -> String {
+    /// With `edit`, each field also carries what it accepts, or why it cannot be edited.
+    pub fn records_json(&self, i: usize, from: usize, count: usize, edit: bool) -> String {
         match self.out.groups.get(i) {
-            Some(g) => inspect::records_json(g, &self.data, self.out.order, &self.out.report.issues, from, count),
+            Some(g) => {
+                inspect::records_json(g, &self.datas[self.src[i]], self.out.order, &self.marks[i], from, count, edit)
+            }
             None => "{\"total\":0,\"records\":[]}".into(),
+        }
+    }
+
+    /// Whether any edit is applied.
+    pub fn edited(&self) -> bool {
+        self.before.is_some()
+    }
+
+    /// Check one change without making it. `kind` is "set", "missing" or "delete". Answers `{"ok":true,"shown":...}` or
+    /// `{"ok":false,"error":...}`.
+    pub fn validate_edit(&self, piece: usize, index: usize, field: &str, kind: &str, text: &str) -> String {
+        let change = match kind {
+            "set" => edit::Change::Set(text.to_string()),
+            "missing" => edit::Change::Missing,
+            _ => return "{\"ok\":true,\"shown\":\"\"}".into(),
+        };
+        let Some(p) = self.out.pieces.get(piece) else { return "{\"ok\":false,\"error\":\"no such file\"}".into() };
+        match edit::validate(p, self.format, self.out.order, index, field, &change) {
+            Ok(shown) => format!("{{\"ok\":true,\"shown\":{}}}", crate::report::jstr(&shown)),
+            Err(e) => format!("{{\"ok\":false,\"error\":{}}}", crate::report::jstr(&e)),
+        }
+    }
+
+    /// Apply edits to one piece and check the result again. `edits` is lines of `index TAB kind TAB field TAB text`.
+    /// An error lists what was refused, one `index TAB field TAB reason` per line; nothing is changed then.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_edits(&mut self, piece: usize, edits: &str, synthesise: bool, drop_unknown: bool, drop_unclosed_parts: bool, add_atr: bool, now: u32) -> Result<(), String> {
+        let list = edit::parse_edits(edits)?;
+        let Some(source) = self.out.pieces.get(piece) else { return Err("no such file".into()) };
+        // Where the marks and issue links of this file are now, so that they can be found again after the edit.
+        let mut carry: Vec<usize> = self.marks[piece].iter().map(|m| m.index).collect();
+        carry.extend(self.out.report.issues.iter().filter_map(|i| i.link.filter(|l| l.0 == piece).map(|l| l.1)));
+        carry.sort_unstable();
+        carry.dedup();
+        let patched = edit::patch_carry(source, self.format, self.out.order, &list, &carry).map_err(|errs| {
+            errs.iter().map(|e| format!("{}\t{}\t{}", e.index, e.field, e.message)).collect::<Vec<_>>().join("\n")
+        })?;
+        let opts = Options { synthesise, drop_unknown, drop_unclosed_parts, audit_time: if add_atr { Some(now) } else { None }, to: None, ..Options::default() };
+        let mut fresh = repair_bytes(&self.out.report.file, &patched.bytes, Some(self.format), &opts);
+        if let Some(f) = &fresh.report.fatal {
+            return Err(format!("0\t\tthe edited file cannot be read: {f}"));
+        }
+        for i in &mut fresh.report.issues {
+            i.edited = true;
+        }
+        edit::add_to_report(&patched.notes, &mut fresh.report);
+
+        // Keep the state before the first edit, so that `revert` can bring it back.
+        let was = Before {
+            pieces: std::mem::take(&mut self.out.pieces),
+            groups: std::mem::take(&mut self.out.groups),
+            src: std::mem::take(&mut self.src),
+            marks: std::mem::take(&mut self.marks),
+            issues: std::mem::take(&mut self.out.report.issues),
+            summary: summary(&self.out.report),
+            datas: self.datas.len(),
+        };
+        // The report lists what was found in the input, then what the edits and the check afterwards found.
+        let old_count = was.issues.len();
+        let mut all: Vec<Issue> = was.issues.iter().cloned().chain(fresh.report.issues.iter().cloned()).collect();
+
+        // What must be found again in the edited file: marks and issue links that were carried over, and the new ones.
+        enum Goal {
+            Mark(Option<String>, Action),
+            Link(usize),
+        }
+        let mut wanted: Vec<(u64, String)> = Vec::new();
+        let mut goals: Vec<Goal> = Vec::new();
+        for m in &was.marks[piece] {
+            let replaced = patched.notes.iter().any(|n| n.old_index == m.index && n.field == m.field && n.action == Action::Edited);
+            if let (Some(&at), false) = (patched.moved.get(&m.index), replaced) {
+                wanted.push((at, m.rec.clone()));
+                goals.push(Goal::Mark(m.field.clone(), m.action));
+            }
+        }
+        for (k, i) in all.iter_mut().enumerate().take(old_count) {
+            if let Some((p, idx)) = i.link {
+                if p == piece {
+                    i.link = None;
+                    if let Some(&at) = patched.moved.get(&idx) {
+                        wanted.push((at, i.rec.clone()));
+                        goals.push(Goal::Link(k));
+                    }
+                }
+            }
+        }
+        for (k, i) in all.iter().enumerate().skip(old_count) {
+            if let Some(at) = i.at {
+                wanted.push((at, i.rec.clone()));
+                goals.push(Goal::Link(k));
+                if i.action.changes_file() {
+                    wanted.push((at, i.rec.clone()));
+                    goals.push(Goal::Mark(i.field.clone(), i.action));
+                }
+            }
+        }
+        let mut new_marks = Vec::new();
+        if let Some(g) = fresh.groups.first() {
+            for (w, idx) in resolve(g, &patched.bytes, self.out.order, &wanted) {
+                match &goals[w] {
+                    Goal::Mark(field, action) => new_marks.push(Mark { index: idx, rec: wanted[w].1.clone(), field: field.clone(), action: *action }),
+                    Goal::Link(k) => all[*k].link = Some((piece, idx)),
+                }
+            }
+        }
+
+        let at = self.datas.len();
+        self.datas.push(patched.bytes);
+        for (k, pc) in was.pieces.iter().enumerate() {
+            if k == piece {
+                for (n, (np, ng)) in fresh.pieces.drain(..).zip(fresh.groups.drain(..)).enumerate() {
+                    self.out.pieces.push(np);
+                    self.out.groups.push(ng);
+                    self.src.push(at);
+                    self.marks.push(if n == 0 { std::mem::take(&mut new_marks) } else { Vec::new() });
+                }
+            } else {
+                self.out.pieces.push(pc.clone());
+                self.out.groups.push(was.groups[k].clone());
+                self.src.push(was.src[k]);
+                self.marks.push(was.marks[k].clone());
+            }
+        }
+        self.out.report.issues = all;
+        let s = summary(&fresh.report);
+        self.out.report.records_read = s[0];
+        self.out.report.records_written = s[1];
+        self.out.report.records_repaired = s[2];
+        self.out.report.records_dropped = s[3];
+        self.out.report.records_synthesised = s[4];
+        if self.before.is_none() {
+            self.before = Some(was);
+        }
+        Ok(())
+    }
+
+    /// Undo every applied edit.
+    pub fn revert(&mut self) {
+        if let Some(b) = self.before.take() {
+            self.out.pieces = b.pieces;
+            self.out.groups = b.groups;
+            self.src = b.src;
+            self.marks = b.marks;
+            self.out.report.issues = b.issues;
+            self.out.report.records_read = b.summary[0];
+            self.out.report.records_written = b.summary[1];
+            self.out.report.records_repaired = b.summary[2];
+            self.out.report.records_dropped = b.summary[3];
+            self.out.report.records_synthesised = b.summary[4];
+            self.datas.truncate(b.datas);
         }
     }
 }
@@ -74,9 +255,22 @@ pub fn repair(name: &str, data: &[u8], format: &str, to: &str, synthesise: bool,
         out.groups.clear();
     }
     let input = fmt(format).unwrap_or_else(|| crate::detect_format(&bytes));
-    let ext = match fmt(to).unwrap_or(input) {
+    let format = fmt(to).unwrap_or(input);
+    let ext = match format {
         Format::Stdf => "stdf",
         Format::Atdf => "atdf",
     };
-    Repaired { out, data: bytes, ext }
+    let n = out.pieces.len();
+    // Which record each issue is about, and which values the tool wrote.
+    let mut marks = Vec::new();
+    let mut links = Vec::new();
+    for (k, g) in out.groups.iter().enumerate() {
+        let (m, l) = index_issues(g, &bytes, out.order, &out.report.issues);
+        marks.push(m);
+        links.extend(l.into_iter().map(|(issue, idx)| (issue, k, idx)));
+    }
+    for (issue, k, idx) in links {
+        out.report.issues[issue].link = Some((k, idx));
+    }
+    Repaired { out, datas: vec![bytes], src: vec![0; n], marks, before: None, format, ext }
 }

@@ -591,9 +591,15 @@ fn pair_wafers(recs: &mut Vec<Rec>, opts: &Options, rep: &mut Report) {
                     w.set("HEAD_NUM", Val::U(h));
                     w.set("SITE_GRP", Val::U(r.u("SITE_GRP").unwrap_or(255)));
                     w.set("START_T", Val::U(0));
-                    rep.add(Severity::Error, None, "WIR", None, "STDF V4 p.35", format!("WRR for head {h} has no WIR"), Action::Synthesised, Some("WIR added before the WRR, START_T 0 (missing)".into()));
+                    rep.add(Severity::Error, None, "WIR", None, "STDF V4 p.35", format!("WRR for head {h} has no WIR"), Action::Synthesised, Some("WIR added in front of the wafer's parts, START_T 0 (missing)".into()));
                     rep.records_synthesised += 1;
-                    out.push(w);
+                    // The WIR opens the wafer, in front of its parts (V4 p.35): it goes before the run of part
+                    // records that ends here.
+                    let mut at = out.len();
+                    while at > 0 && is_part_level(&out[at - 1], h) {
+                        at -= 1;
+                    }
+                    out.insert(at, w);
                 }
                 Some((grp, _)) => {
                     if let Some(g) = r.u("SITE_GRP") {
@@ -613,6 +619,18 @@ fn pair_wafers(recs: &mut Vec<Rec>, opts: &Options, rep: &mut Report) {
         out.push(closing_wrr(h, grp, n, rep, "the WIR is never closed by a WRR"));
     }
     *recs = out;
+}
+
+/// A record that belongs to the parts of a wafer on `head`: part and test records, or a stretch of them.
+fn is_part_level(r: &Rec, head: u64) -> bool {
+    if let Some(run) = &r.run {
+        return run.prrs.iter().all(|((h, _), _)| *h == head);
+    }
+    match r.kind() {
+        "PIR" | "PRR" | "PTR" | "MPR" | "FTR" => r.site_key().0 == head,
+        "BPS" | "EPS" | "GDR" | "DTR" => true,
+        _ => false,
+    }
 }
 
 fn closing_wrr(head: u64, grp: u64, parts: u64, rep: &mut Report, why: &str) -> Rec {

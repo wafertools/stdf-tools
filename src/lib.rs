@@ -4,6 +4,7 @@
 
 pub mod atdf;
 pub mod check;
+pub mod edit;
 pub(crate) mod fold;
 pub mod inspect;
 pub mod layout;
@@ -113,6 +114,20 @@ pub fn repair_bytes(name: &str, data: &[u8], format: Option<Format>, opts: &Opti
         }
         Ok((recs, order)) => {
             let (pieces, groups) = finish(recs, data, order, format, opts, &mut report);
+            // The output must never differ from the input without the report saying so.
+            let explained = report.issues.iter().any(|i| i.action.changes_file() || i.action == report::Action::Normalised);
+            if !explained && pieces.len() == 1 && opts.to.map(|t| t == format).unwrap_or(true) && pieces[0] != data {
+                report.add(
+                    report::Severity::Info,
+                    None,
+                    "-",
+                    None,
+                    "-",
+                    "the file is written in the standard form: the bytes differ from the input, but every record has the same values",
+                    report::Action::Normalised,
+                    None,
+                );
+            }
             Outcome::done(pieces, groups, order, report)
         }
     }

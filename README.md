@@ -99,7 +99,7 @@ input, with an info line where each file starts.
 ## In the browser
 
 The `web/` folder is a page that runs the same repair in your browser through WebAssembly. Files are read on your
-computer and are never uploaded. It shows the summary, every issue, the records with the values the tool wrote
+computer and are never uploaded. It shows the summary, every issue (each with a link to its record), the records with the values the tool wrote
 highlighted, and the original file, and it downloads the repaired files (as a zip when there are several).
 
 ```
@@ -109,6 +109,26 @@ cd web && python3 -m http.server 8000
 
 Then open `http://localhost:8000`. A browser tab can use at most 4 GB of memory, so files over 3 GB are refused and
 the page asks for confirmation above 1 GB. The icons are the wafertools icons.
+
+### Editing records
+
+Tick **Edit** on the Records tab to change values in the repaired file.
+
+- Click the pencil beside a value and type a new one. **Save** (or Enter) makes the change at once: the value is checked,
+  the file is checked again, and the record updates. A value that does not fit the field is refused with the reason and
+  the spec section; the checks are the ones the repair itself uses, so the editor adds no rules of its own.
+- A field that may be missing has **Set to missing**, which writes the spec's own missing value. Required fields cannot be
+  made missing.
+- A list is typed with commas, such as `1, 2, 3`. Its count follows the list. Lists that share one count (for example
+  RTN_INDX and RTN_STAT) must keep the same length.
+- **Delete record** removes a record. The file is then checked again, so a deleted PIR or WIR is added back with the
+  usual placeholder values, and the counts in the WRR and PCR are corrected or reported.
+- Edited values are highlighted blue and stay marked through later edits, as do the values the tool wrote. The report lists
+  each edit with its old and new value. **Revert all edits**
+  returns to the repaired file.
+- Editing works on files up to 200 MB. Larger files can be viewed but not edited. Edits are kept only while the page is open.
+
+The file is changed byte by byte: records that are not edited are copied as they are.
 
 ## Examples
 

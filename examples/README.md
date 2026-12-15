@@ -115,12 +115,11 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 Command: `stdf-repair input/drop_WIR.stdf`  
 Exit code: 1  
-Result: `repaired - 13 records read, 0 repaired, 0 dropped, 1 synthesised; 1 error, 1 warning`
+Result: `repaired - 13 records read, 0 repaired, 0 dropped, 1 synthesised; 1 error, 0 warning`
 
 ```
 severity  position   record field      spec                   problem -> action
-error     -          WIR    -          STDF V4 p.35           WRR for head 1 has no WIR -> synthesised (WIR added before the WRR, START_T 0 (missing))
-warning   151        WRR    PART_CNT   STDF V4 p.36           PART_CNT 2 but the wafer has 0 PRR(s) for head 1 -> kept
+error     -          WIR    -          STDF V4 p.35           WRR for head 1 has no WIR -> synthesised (WIR added in front of the wafer's parts, START_T 0 (missing))
 ```
 
 The repaired file compared with the valid file (both shown as ATDF text):
@@ -131,7 +130,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 -WIR:1|22:15:00 14-NOV-2023||W01
 +WIR:1|0:00:00 1-JAN-1970
 -input/valid.stdf: clean - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 0 warning
-+output/drop_WIR.fixed.stdf: repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 1 warning
++output/drop_WIR.fixed.stdf: clean - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 0 warning
 ```
 
 [repaired file](output/drop_WIR.fixed.stdf) · [as ATDF text](output/drop_WIR.fixed.stdf.as.atdf.txt) · [report](output/drop_WIR.report.txt)
@@ -742,11 +741,17 @@ error     7          PRR    Pass/Fail Code ATDF p.2-30 to 2-31    "Q" is not P o
 
 **What is wrong:** Windows line ends, and one record continued on a second line that starts with a space.
 
-**What the tool does:** Both are legal ATDF: no issues.
+**What the tool does:** Both are legal ATDF, so nothing is repaired (exit code 0). The output uses LF line ends and one line per record, and the report says so.
 
 Command: `stdf-repair input/atdf_crlf_and_continuation.atdf`  
 Exit code: 0  
 Result: `clean - 17 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 0 warning`
+
+```
+severity  position   record field      spec                   problem -> action
+info      -          -      -          ATDF p.1-4             the file ends its lines with CR LF or CR; this is legal -> rewritten (written with LF)
+info      6          -      -          ATDF p.1-5             1 record(s) continue on the following line(s); this is legal -> rewritten (each is written on one line)
+```
 
 [repaired file](output/atdf_crlf_and_continuation.fixed.atdf) · [report](output/atdf_crlf_and_continuation.report.txt)
 
@@ -754,7 +759,7 @@ Result: `clean - 17 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error,
 
 **What is wrong:** The file uses '^' instead of '|' (the sixth character of the file sets the separator).
 
-**What the tool does:** Legal ATDF: no issues, and the output uses '|'.
+**What the tool does:** Legal ATDF, so nothing is repaired (exit code 0). The output uses '|', and the report says so.
 
 Command: `stdf-repair input/atdf_other_separator.atdf`  
 Exit code: 0  
@@ -762,7 +767,7 @@ Result: `clean - 17 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error,
 
 ```
 severity  position   record field      spec                   problem -> action
-info      1          FAR    -          ATDF p.1-4             the file uses '^' as field separator -> kept
+info      1          FAR    -          ATDF p.1-4             the file uses '^' as field separator; this is legal -> rewritten (written with '|')
 ```
 
 [repaired file](output/atdf_other_separator.fixed.atdf) · [report](output/atdf_other_separator.report.txt)

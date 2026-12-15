@@ -85,9 +85,9 @@ async function run(files) {
     try {
       const buf = await file.arrayBuffer();
       const res = await ask({ type: 'repair', id, name: file.name, buf, opts }, [buf], `r${id}`);
-      repaired.set(id, { file, res });
+      repaired.set(id, { file, res, editing: false, opts });
     } catch (err) {
-      repaired.set(id, { file, res: { exit: 2, fatal: String(err.message), pieces: 0, ext: 'stdf', report: { summary: {}, issues: [] }, seconds: 0 } });
+      repaired.set(id, { file, res: { exit: 2, fatal: String(err.message), pieces: 0, sizes: [], ext: 'stdf', report: { summary: {}, issues: [] }, seconds: 0 }, editing: false, opts });
     }
   }
   $('busy').hidden = true;
@@ -149,10 +149,11 @@ function save(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 
-function select(id) {
+function select(id, tab = 'Issues') {
   current = id;
   [...$('files').children].forEach((li, i) => li.firstChild.setAttribute('aria-current', String([...repaired.keys()][i] === id)));
-  const { file, res } = repaired.get(id);
+  const entry = repaired.get(id);
+  const { file, res } = entry;
   const s = res.report.summary || {};
   const d = $('detail');
   d.textContent = '';
@@ -179,11 +180,19 @@ function select(id) {
     const { text } = await ask({ type: 'text', id });
     save(new Blob([text], { type: 'text/plain' }), stem(file.name) + '.report.txt');
   } }, 'Report (text)'), el('button', { type: 'button', onclick: () => save(new Blob([JSON.stringify(res.report, null, 2)], { type: 'application/json' }), stem(file.name) + '.report.json') }, 'Report (JSON)'));
+  if (res.edited) {
+    actions.append(el('button', { type: 'button', onclick: async () => {
+      if (!confirm('Undo every edit and go back to the repaired file?')) return;
+      Object.assign(res, await ask({ type: 'revert', id }));
+      select(id, 'Records');
+    } }, 'Revert all edits'));
+  }
   d.append(actions);
+  if (res.edited) d.append(el('div', { class: 'notice edited' }, 'This file has edits. The counts above are for the edited file; the report lists the original findings, then every edit.'));
 
   const tabs = el('div', { role: 'tablist' });
   const body = el('div');
-  const views = { Issues: () => issuesView(res), Records: () => recordsView(id, res), Report: () => reportView(id, res), 'Original file': () => originalView(file) };
+  const views = { Issues: () => issuesView(res, (p, i) => { entry.pos = { piece: p, from: Math.floor(i / 50) * 50 }; entry.focus = { piece: p, index: i }; open('Records'); }), Records: () => recordsView(id, entry), Report: () => reportView(id, res), 'Original file': () => originalView(file) };
   const open = (name) => {
     [...tabs.children].forEach((t) => t.setAttribute('aria-selected', String(t.textContent === name)));
     body.textContent = '';
@@ -191,11 +200,12 @@ function select(id) {
   };
   for (const name of Object.keys(views)) tabs.append(el('button', { role: 'tab', type: 'button', onclick: () => open(name) }, name));
   d.append(tabs, body);
-  open('Issues');
+  open(tab);
 }
 
-function issuesView(res) {
+function issuesView(res, goto) {
   const issues = res.report.issues;
+  const anyEdit = issues.some((i) => i.edit);
   if (!issues.length) return el('p', {}, 'No problems were found.');
   const wrap = el('div');
   const sev = el('select', {}, ...['all', 'error', 'warning', 'info'].map((v) => el('option', { value: v }, v === 'all' ? 'All severities' : v)));
@@ -209,8 +219,8 @@ function issuesView(res) {
     const rows = issues.filter((i) => (sev.value === 'all' || i.severity === sev.value) && (!t || JSON.stringify(i).toLowerCase().includes(t)));
     count.textContent = `${rows.length} of ${issues.length}`;
     for (const i of rows.slice(0, 1000)) {
-      tb.append(el('tr', {}, el('td', { class: `sev-${i.severity}` }, i.severity), el('td', { class: 'mono' }, i.at == null ? '–' : String(i.at)),
-        el('td', {}, i.record + (i.field ? ' · ' + i.field : '')), el('td', {}, i.spec),
+      tb.append(el('tr', {}, el('td', { class: `sev-${i.severity}` }, i.severity), el('td', { class: 'mono' }, i.at == null ? '–' : String(i.at) + (anyEdit && !i.edit ? ' (original)' : '')),
+        el('td', {}, i.piece == null ? i.record + (i.field ? ' · ' + i.field : '') : el('button', { type: 'button', class: 'link', title: 'Show this record', onclick: () => goto(i.piece, i.index) }, `${i.record}${i.field ? ' · ' + i.field : ''} #${i.index + 1}`)), el('td', {}, i.spec),
         el('td', {}, i.problem + (i.detail ? ` (${i.detail})` : '')), el('td', {}, i.action)));
     }
     if (rows.length > 1000) tb.append(el('tr', {}, el('td', { colspan: '6', class: 'dim' }, `Showing the first 1000. Narrow the search, or download the report for all ${rows.length}.`)));
@@ -253,10 +263,33 @@ function reportView(id, res) {
   return wrap;
 }
 
-function recordsView(id, res) {
+// ---- records and the editor -------------------------------------------------------------------------------------
+const EDIT_LIMIT = 200 * 1024 * 1024;
+const esc = (t) => t.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/\t/g, '\\t');
+
+// Make one change at once: it is checked, applied and the file is checked again. Shows what was refused, if anything.
+async function applyNow(entry, id, piece, line, onError) {
+  $('busy').hidden = false;
+  $('busy-text').textContent = 'Applying the edit…';
+  try {
+    Object.assign(entry.res, await ask({ type: 'apply', id, piece, edits: line, opts: entry.opts }));
+    entry.scroll = window.scrollY;
+    select(id, 'Records');
+  } catch (err) {
+    onError(String(err.message).split('\n').map((l) => {
+      const [i, f, m] = l.split('\t');
+      return m === undefined ? l : `Record ${Number(i) + 1}${f ? ' · ' + f : ''}: ${m}`;
+    }).join('\n'));
+  } finally {
+    $('busy').hidden = true;
+  }
+}
+
+function recordsView(id, entry) {
+  const res = entry.res;
   const wrap = el('div');
   if (!res.pieces) return el('p', {}, 'There are no records to show.');
-  let piece = 0, from = 0;
+  let piece = entry.pos?.piece ?? 0, from = entry.pos?.from ?? 0;
   const PAGE = 50;
   const list = el('div');
   const hide = el('input', { type: 'checkbox', id: 'hide-missing' });
@@ -268,39 +301,125 @@ function recordsView(id, res) {
   const jump = el('input', { type: 'number', min: '1', 'aria-label': 'Go to record number' });
   jump.style.cssText = 'width:90px;font:inherit;padding:5px;border-radius:6px;border:1px solid var(--line);background:var(--bg-in);color:var(--text)';
   const sel = res.pieces > 1 ? el('select', { 'aria-label': 'File' }, ...Array.from({ length: res.pieces }, (_, i) => el('option', { value: i }, `File ${i + 1}`))) : null;
+  if (sel) sel.value = String(piece);
+
+  const tooBig = (res.sizes || []).some((n) => n > EDIT_LIMIT);
+  const editBox = el('input', { type: 'checkbox', id: 'edit-mode' });
+  editBox.checked = entry.editing && !tooBig;
+  editBox.disabled = tooBig;
+  editBox.onchange = () => { entry.editing = editBox.checked; load(); };
+  const editLabel = el('label', {}, editBox, ' Edit');
+  if (tooBig) editLabel.title = 'Files over 200 MB can be viewed but not edited here.';
+
+  const errs = el('div', { class: 'notice', role: 'alert', hidden: '' });
+  const fail = (text) => {
+    errs.hidden = false;
+    errs.textContent = '';
+    errs.append(el('b', {}, 'The change was not made. '), ...text.split('\n').map((l) => el('div', {}, l)));
+    errs.scrollIntoView({ block: 'nearest' });
+  };
+  const ctx = {
+    get editing() { return entry.editing && !tooBig; },
+    get piece() { return piece; },
+    entry, id, fail,
+  };
   const load = async () => {
-    const { data } = await ask({ type: 'records', id, piece, from, count: PAGE });
+    const { data } = await ask({ type: 'records', id, piece, from, count: PAGE, edit: ctx.editing });
+    entry.pos = { piece, from };
     list.textContent = '';
     info.textContent = `Records ${data.total ? from + 1 : 0}–${Math.min(from + PAGE, data.total)} of ${data.total}`;
     prev.disabled = from <= 0;
     next.disabled = from + PAGE >= data.total;
-    for (const r of data.records) list.append(recordView(r));
+    for (const r of data.records) list.append(recordView(r, ctx));
+    if (entry.focus) {
+      const f = entry.focus;
+      entry.focus = null;
+      const card = list.querySelector(`[data-i="${f.index}"]`);
+      if (card) { card.scrollIntoView({ block: 'center' }); card.classList.add('flash'); }
+    }
+    if (entry.scroll != null) { window.scrollTo(0, entry.scroll); entry.scroll = null; }
   };
   prev.onclick = () => { from = Math.max(0, from - PAGE); load(); };
   next.onclick = () => { from += PAGE; load(); };
   jump.onchange = () => { from = Math.max(0, (parseInt(jump.value, 10) || 1) - 1); load(); };
   if (sel) sel.onchange = () => { piece = +sel.value; from = 0; load(); };
-  wrap.append(el('p', { class: 'hint' }, 'Values the tool wrote are highlighted and say what they are. A placeholder is not a measurement.'),
-    el('div', { class: 'pager' }, ...(sel ? [sel] : []), prev, next, info, el('span', { class: 'grow' }), el('label', {}, hide, ' Hide missing fields'), 'Go to', jump), list);
+  wrap.append(el('p', { class: 'hint' }, 'Values the tool wrote are highlighted orange and say what they are. A placeholder is not a measurement. Values you changed are highlighted blue.'),
+    el('div', { class: 'pager' }, ...(sel ? [sel] : []), prev, next, info, el('span', { class: 'grow' }), editLabel, el('label', {}, hide, ' Hide missing fields'), 'Go to', jump), errs, list);
   load();
   return wrap;
 }
 
-function recordView(r) {
+function recordView(r, ctx) {
   const head = el('div', { class: 'head' }, el('span', { class: 'name' }, r.name), el('span', { class: 'meta' }, `#${r.i + 1}`),
     r.synth ? el('span', { class: 'mk' }, 'added by the tool') : '', r.mark ? el('span', { class: 'mk' }, r.mark) : '');
-  const card = el('div', { class: 'rec' }, head);
+  const card = el('div', { class: 'rec', 'data-i': String(r.i) }, head);
+  if (ctx.editing) {
+    const b = el('button', { type: 'button', class: 'small' }, 'Delete record');
+    b.onclick = () => applyNow(ctx.entry, ctx.id, ctx.piece, `${r.i}\tdelete\t\t`, ctx.fail);
+    head.append(el('span', { class: 'grow' }), b);
+  }
   if (r.raw) { card.append(el('div', { class: 'dim' }, r.raw)); return card; }
   const fields = el('div', { class: 'fields' });
   for (const f of r.fields || []) {
     if (hideMissing && (f.omitted || f.missing)) continue;
-    const v = f.omitted ? el('span', { class: 'dim' }, 'not present') : f.missing ? el('span', { class: 'dim' }, 'missing') : el('span', { class: 'mono' }, f.v);
-    const cell = el('span', { title: `${f.n}${f.mark ? ' – ' + f.mark : ''}` }, el('i', {}, f.n + ' '), f.mark ? el('span', { class: 'mk' }, v, ` (${f.mark})`) : v);
-    fields.append(cell);
+    fields.append(fieldCell(r, f, ctx, card));
   }
   card.append(fields);
   return card;
 }
+
+function fieldCell(r, f, ctx, card) {
+  const plain = f.omitted ? el('span', { class: 'dim' }, 'not present') : f.missing ? el('span', { class: 'dim' }, 'missing') : el('span', { class: 'mono' }, f.v);
+  const cell = el('span', { title: `${f.n}${f.mark ? ' – ' + f.mark : ''}` }, el('i', {}, f.n + ' '));
+  if (f.mark) cell.append(el('span', { class: 'mk' + (f.mark.startsWith('edited') ? ' me' : '') }, plain, ` (${f.mark})`));
+  else cell.append(plain);
+  if (!ctx.editing) return cell;
+  if (f.ro) {
+    cell.title = `${f.n}: ${f.ro}`;
+    cell.classList.add('ro');
+    return cell;
+  }
+  const edit = el('button', { type: 'button', class: 'pencil', 'aria-label': `Edit ${f.n}` }, '✎');
+  edit.onclick = () => openEditor(cell, r, f, ctx);
+  cell.append(' ', edit);
+  return cell;
+}
+
+function openEditor(cell, r, f, ctx) {
+  const input = el('input', { type: 'text', value: f.missing || f.omitted ? '' : f.v, 'aria-label': `New value for ${f.n}`, class: 'edit-in' });
+  const hint = el('div', { class: 'hint' }, f.h || '');
+  const err = el('div', { class: 'err', role: 'alert' });
+  const buttons = el('div', { class: 'row' });
+  const send = async (kind) => {
+    err.textContent = '';
+    for (const b of buttons.children) b.disabled = true;
+    const out = await ask({ type: 'validate', id: ctx.id, piece: ctx.piece, index: r.i, field: f.n, kind, text: input.value }).catch((e) => ({ ok: false, error: e.message }));
+    if (!out.ok) {
+      err.textContent = out.error;
+      for (const b of buttons.children) b.disabled = false;
+      input.focus();
+      return;
+    }
+    await applyNow(ctx.entry, ctx.id, ctx.piece, `${r.i}\t${kind}\t${f.n}\t${esc(input.value)}`, (m) => {
+      err.textContent = m;
+      for (const b of buttons.children) b.disabled = false;
+    });
+  };
+  const cancel = () => box.replaceWith(cell);
+  buttons.append(
+    el('button', { type: 'button', class: 'primary small', onclick: () => send('set') }, 'Save'),
+    ...(f.opt ? [el('button', { type: 'button', class: 'small', onclick: () => send('missing') }, 'Set to missing')] : []),
+    el('button', { type: 'button', class: 'small', onclick: cancel }, 'Cancel'));
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send('set'); } else if (e.key === 'Escape') cancel(); });
+  const box = el('div', { class: 'editor' }, el('div', {}, el('b', {}, f.n)), input, hint, err, buttons);
+  cell.replaceWith(box);
+  input.focus();
+  input.select();
+}
+
+window.addEventListener('beforeunload', (e) => {
+  if ([...repaired.values()].some((x) => x.res.edited)) { e.preventDefault(); e.returnValue = ''; }
+});
 
 function originalView(file) {
   const wrap = el('div');

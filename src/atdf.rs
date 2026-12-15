@@ -316,6 +316,8 @@ struct Item {
     start: usize,
     end: usize,
     text: String,
+    /// The record continues on following lines (ATDF p.1-5).
+    continued: bool,
 }
 
 impl<'a> Logical<'a> {
@@ -367,6 +369,7 @@ impl Iterator for Logical<'_> {
                 (Some(c), true) => {
                     c.text.extend(self.d[s + 1..e].iter().map(|&b| b as char));
                     c.end = next;
+                    c.continued = true;
                 }
                 (Some(_), false) => {
                     // This line starts the next record: leave it for the next call.
@@ -375,7 +378,7 @@ impl Iterator for Logical<'_> {
                     break;
                 }
                 (None, _) => {
-                    cur = Some(Item { line: line_no, start: s, end: next, text: self.d[s..e].iter().map(|&b| b as char).collect() });
+                    cur = Some(Item { line: line_no, start: s, end: next, text: self.d[s..e].iter().map(|&b| b as char).collect(), continued: false });
                 }
             }
             self.pos = next;
@@ -542,15 +545,25 @@ pub fn parse_with(data: &[u8], fold: bool, rep: &mut Report) -> Result<Parsed, S
     if data.iter().any(|&b| b >= 0x80) {
         rep.add(Severity::Warning, None, "-", None, "ATDF p.1-8", "the file has bytes above 127; ATDF is normally 7-bit ASCII", Action::Kept, None);
     }
+    if data.contains(&b'\r') {
+        rep.add(Severity::Info, None, "-", None, "ATDF p.1-4", "the file ends its lines with CR LF or CR; this is legal", Action::Normalised, Some("written with LF".into()));
+    }
     let sep = separator(data);
     if sep != '|' {
-        rep.add(Severity::Info, Some(1), "FAR", None, "ATDF p.1-4", format!("the file uses {sep:?} as field separator"), Action::Kept, None);
+        rep.add(Severity::Info, Some(1), "FAR", None, "ATDF p.1-4", format!("the file uses {sep:?} as field separator; this is legal"), Action::Normalised, Some("written with '|'".into()));
     }
     let mut scaled = true;
     let mut seen = 0u64;
+    let (mut continued, mut first_continued) = (0u64, 0u64);
     let mut sink = crate::fold::Sink::new(fold, false, Some((sep, true)));
     for it in Logical::new(data, 0, 0) {
         seen += 1;
+        if it.continued {
+            continued += 1;
+            if first_continued == 0 {
+                first_continued = it.line;
+            }
+        }
         let Some(mut rec) = read_record(&it.text, it.line, sep, &mut scaled, rep) else { continue };
         // Check the record now, while it is held, so that a clean one can be left in the input.
         crate::record::complete(&mut rec, rep);
@@ -562,7 +575,92 @@ pub fn parse_with(data: &[u8], fold: bool, rep: &mut Report) -> Result<Parsed, S
     if seen == 0 {
         return Err("the file has no records".into());
     }
+    if continued > 0 {
+        rep.add(Severity::Info, Some(first_continued), "-", None, "ATDF p.1-5", format!("{continued} record(s) continue on the following line(s); this is legal"), Action::Normalised, Some("each is written on one line".into()));
+    }
     Ok(Parsed { recs: sink.finish(), order: Order::Le })
+}
+
+/// The record at `index` (counting records, not lines) of an ATDF file.
+pub fn record_at(data: &[u8], index: usize) -> Option<Rec> {
+    let sep = separator(data);
+    let mut scaled = true;
+    let mut scratch = Report::new("", "");
+    let mut n = 0usize;
+    for it in Logical::new(data, 0, 0) {
+        let Some(mut rec) = read_record(&it.text, it.line, sep, &mut scaled, &mut scratch) else { continue };
+        if n == index {
+            crate::record::complete(&mut rec, &mut scratch);
+            return Some(rec);
+        }
+        n += 1;
+    }
+    None
+}
+
+/// Copy an ATDF file, applying the edits of `sess` record by record. Records without edits are copied as they are.
+pub(crate) fn patch(data: &[u8], sess: &mut crate::edit::Session, out: &mut Vec<u8>) {
+    use crate::edit::Step;
+    let sep = separator(data);
+    let mut scaled = true;
+    let mut scratch = Report::new("", "");
+    let mut index = 0usize;
+    // The line the next record starts on in the new text.
+    let mut line = 1u64;
+    let newlines = |b: &[u8]| b.iter().filter(|&&c| c == b'\n').count() as u64;
+    for it in Logical::new(data, 0, 0) {
+        let Some(mut rec) = read_record(&it.text, it.line, sep, &mut scaled, &mut scratch) else { continue };
+        let (step, _) = sess.step(index, || {
+            crate::record::complete(&mut rec, &mut scratch);
+            rec
+        });
+        let at = index;
+        index += 1;
+        if matches!(step, Step::Drop) {
+            continue;
+        }
+        if out.last().map(|&c| c != b'\n' && c != b'\r').unwrap_or(false) {
+            out.push(b'\n');
+            line += 1;
+        }
+        sess.wrote(at, line);
+        match step {
+            Step::Copy => {
+                let chunk = &data[it.start..it.end];
+                out.extend_from_slice(chunk);
+                line += newlines(chunk);
+            }
+            Step::Replace(rec) => {
+                let mut text = String::new();
+                write_one(&rec, &mut text, &mut scratch);
+                out.extend_from_slice(&text.chars().map(|c| c as u32 as u8).collect::<Vec<u8>>());
+                out.push(b'\n');
+                line += 1;
+            }
+            Step::Drop => {}
+        }
+    }
+}
+
+/// Give each note the line its record starts on in the edited file.
+pub(crate) fn fill_lines(data: &[u8], notes: &mut [crate::edit::Note]) {
+    let sep = separator(data);
+    let mut scaled = true;
+    let mut scratch = Report::new("", "");
+    let mut n = 0usize;
+    let mut lines: std::collections::HashMap<usize, u64> = std::collections::HashMap::new();
+    for it in Logical::new(data, 0, 0) {
+        if read_record(&it.text, it.line, sep, &mut scaled, &mut scratch).is_none() {
+            continue;
+        }
+        lines.insert(n, it.line);
+        n += 1;
+    }
+    for note in notes.iter_mut().filter(|n| n.action == crate::report::Action::Edited) {
+        if let Some(l) = lines.get(&note.index) {
+            note.at = Some(*l);
+        }
+    }
 }
 
 /// Read the records of a stretch kept in the input again.

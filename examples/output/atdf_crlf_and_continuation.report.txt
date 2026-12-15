@@ -1,6 +1,11 @@
 stdf-repair report: input/atdf_crlf_and_continuation.atdf (ATDF)
 ============================================================
 records read 17   written 17   repaired 0   dropped 0   synthesised 0
-issues: 0 error, 0 warning, 0 info
+issues: 0 error, 0 warning, 2 info
+
+by record type (error / warning / info):
+  -      0 / 0 / 2
 
 severity  position   record field      spec                   problem -> action
+info      -          -      -          ATDF p.1-4             the file ends its lines with CR LF or CR; this is legal -> rewritten (written with LF)
+info      6          -      -          ATDF p.1-5             1 record(s) continue on the following line(s); this is legal -> rewritten (each is written on one line)

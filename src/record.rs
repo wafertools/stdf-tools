@@ -94,6 +94,8 @@ pub struct RunInfo {
     pub prrs: Vec<((u64, u64), u64)>,
     /// The `at` of the stretch's first record (a byte offset for STDF, a line number for ATDF).
     pub first_at: u64,
+    /// The `at` of the stretch's last record.
+    pub last_at: u64,
     /// For ATDF: the field separator and whether the data is scaled, as they were when the stretch was read.
     pub atdf: Option<(char, bool)>,
 }

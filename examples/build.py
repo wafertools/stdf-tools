@@ -51,8 +51,8 @@ CASES = [
     ("atdf_bad_time", "atdf_bad_time.atdf", [], "A time written with a month that does not exist (1-FOO-2020).", "An error; the time is treated as missing."),
     ("atdf_bad_number", "atdf_bad_number.atdf", [], "A test result written as 'abc'.", "An error; the result is treated as missing."),
     ("atdf_bad_pass_fail", "atdf_bad_pass_fail.atdf", [], "A PRR pass/fail code of 'Q' (only P and F are legal).", "An error; the part is written with no pass/fail indication."),
-    ("atdf_crlf_and_continuation", "atdf_crlf_and_continuation.atdf", [], "Windows line ends, and one record continued on a second line that starts with a space.", "Both are legal ATDF: no issues."),
-    ("atdf_other_separator", "atdf_other_separator.atdf", [], "The file uses '^' instead of '|' (the sixth character of the file sets the separator).", "Legal ATDF: no issues, and the output uses '|'."),
+    ("atdf_crlf_and_continuation", "atdf_crlf_and_continuation.atdf", [], "Windows line ends, and one record continued on a second line that starts with a space.", "Both are legal ATDF, so nothing is repaired (exit code 0). The output uses LF line ends and one line per record, and the report says so."),
+    ("atdf_other_separator", "atdf_other_separator.atdf", [], "The file uses '^' instead of '|' (the sixth character of the file sets the separator).", "Legal ATDF, so nothing is repaired (exit code 0). The output uses '|', and the report says so."),
     # Several files in one
     ("two_files_in_one", "two_files_in_one.stdf", [], "Three STDF files joined end to end in one file. The second has lost its MRR.", "The input is split into three files, each repaired on its own: the second gets its MRR. The pieces are written as NAME_001, NAME_002, NAME_003."),
     ("two_files_in_one_atdf", "two_files_in_one.atdf", [], "Two ATDF files (lots LOT1 and LOT2) joined end to end.", "The input is split into two files."),

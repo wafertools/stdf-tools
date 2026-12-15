@@ -88,6 +88,7 @@ impl Sink {
         let run = self.run.get_or_insert_with(|| RunInfo { start: first, first_at, atdf, ..RunInfo::default() });
         for r in self.pending.drain(..) {
             run.records += 1;
+            run.last_at = r.at;
             if r.is("PRR") {
                 let k = r.site_key();
                 match run.prrs.iter_mut().find(|(s, _)| *s == k) {
@@ -129,6 +130,7 @@ impl Sink {
             // Between parts: extends the stretch directly.
             let r = self.run.as_mut().unwrap();
             r.records += 1;
+            r.last_at = rec.at;
             r.end = end;
             return;
         }

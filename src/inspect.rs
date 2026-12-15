@@ -23,7 +23,7 @@ fn real(x: f64, ty: Ty) -> String {
     }
 }
 
-fn show(v: &Val, ty: Ty) -> String {
+pub(crate) fn show(v: &Val, ty: Ty) -> String {
     match v {
         Val::U(x) => x.to_string(),
         Val::I(x) => x.to_string(),
@@ -36,25 +36,82 @@ fn show(v: &Val, ty: Ty) -> String {
     }
 }
 
-/// `count` records starting at `from`, as `{"total":N,"records":[...]}`.
-pub fn records_json(recs: &[Rec], data: &[u8], order: Order, issues: &[Issue], from: usize, count: usize) -> String {
-    // What the tool did to which field, found from the report by record position.
-    let mut field_marks: HashMap<(u64, &str, &str), Action> = HashMap::new();
-    let mut rec_marks: HashMap<(u64, &str), Action> = HashMap::new();
-    for i in issues {
-        let Some(at) = i.at else { continue };
-        if !i.action.changes_file() {
-            continue;
+/// A value or record the tool or the person editing wrote, found by the record's position in its file.
+#[derive(Clone, Debug)]
+pub struct Mark {
+    pub index: usize,
+    pub rec: String,
+    pub field: Option<String>,
+    pub action: Action,
+}
+
+/// Find the records at the given positions in the file the records were read from. `wanted` holds (position, record name);
+/// the answer pairs the place in `wanted` with the record's index in `recs`.
+pub fn resolve(recs: &[Rec], data: &[u8], order: Order, wanted: &[(u64, String)]) -> Vec<(usize, usize)> {
+    let mut by_at: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (k, w) in wanted.iter().enumerate() {
+        by_at.entry(w.0).or_default().push(k);
+    }
+    let mut ats: Vec<u64> = by_at.keys().copied().collect();
+    ats.sort_unstable();
+    let found = |n: usize, at: u64, name: &str, out: &mut Vec<(usize, usize)>| {
+        for &k in by_at.get(&at).into_iter().flatten().filter(|&&k| wanted[k].1 == name) {
+            out.push((k, n));
         }
-        match &i.field {
-            Some(f) => {
-                field_marks.insert((at, i.rec.as_str(), f.as_str()), i.action);
+    };
+    let mut out = Vec::new();
+    let mut n = 0usize;
+    for r in recs {
+        if let Some(run) = &r.run {
+            // Only a stretch that covers a wanted position needs reading.
+            let i = ats.partition_point(|&a| a < run.first_at);
+            if ats.get(i).map(|&a| a <= run.last_at).unwrap_or(false) {
+                let base = n;
+                let mut k = 0usize;
+                run.for_each(data, order, |x| {
+                    found(base + k, x.at, &x.name(), &mut out);
+                    k += 1;
+                });
             }
-            None => {
-                rec_marks.insert((at, i.rec.as_str()), i.action);
-            }
+        } else if !r.synthesised {
+            found(n, r.at, &r.name(), &mut out);
+        }
+        n += r.count() as usize;
+    }
+    out
+}
+
+/// The marks, and the record of each issue, for a file that was just repaired: issues are matched to records by the
+/// position in the input they name. `links` pairs an issue's place in `issues` with its record's index.
+pub fn index_issues(recs: &[Rec], data: &[u8], order: Order, issues: &[Issue]) -> (Vec<Mark>, Vec<(usize, usize)>) {
+    let mut ids = Vec::new();
+    let mut wanted = Vec::new();
+    for (k, i) in issues.iter().enumerate() {
+        if let Some(at) = i.at {
+            ids.push(k);
+            wanted.push((at, i.rec.clone()));
         }
     }
+    let mut marks = Vec::new();
+    let mut links = Vec::new();
+    for (w, idx) in resolve(recs, data, order, &wanted) {
+        let i = &issues[ids[w]];
+        links.push((ids[w], idx));
+        if i.action.changes_file() {
+            marks.push(Mark { index: idx, rec: i.rec.clone(), field: i.field.clone(), action: i.action });
+        }
+    }
+    (marks, links)
+}
+
+/// `count` records starting at `from`, as `{"total":N,"records":[...]}`.
+/// With `edit`, each field also says what it accepts (`h`) and, if it cannot be edited, why (`ro`).
+pub fn records_json(recs: &[Rec], data: &[u8], order: Order, marks: &[Mark], from: usize, count: usize, edit: bool) -> String {
+    let mut by_idx: HashMap<usize, Vec<&Mark>> = HashMap::new();
+    for m in marks {
+        by_idx.entry(m.index).or_default().push(m);
+    }
+    let (field_marks, rec_marks) = (&by_idx, &by_idx);
     let total: u64 = recs.iter().map(|r| r.count()).sum();
     let mut o = String::new();
     let _ = write!(o, "{{\"total\":{total},\"records\":[");
@@ -72,12 +129,12 @@ pub fn records_json(recs: &[Rec], data: &[u8], order: Order, issues: &[Issue], f
         if let Some(run) = &r.run {
             run.for_each(data, order, |x| {
                 if n >= from && n < from + count {
-                    one(&mut o, &x, n, &mut first, &field_marks, &rec_marks);
+                    one(&mut o, &x, n, &mut first, field_marks, rec_marks, edit);
                 }
                 n += 1;
             });
         } else {
-            one(&mut o, &r.unpacked(order), n, &mut first, &field_marks, &rec_marks);
+            one(&mut o, &r.unpacked(order), n, &mut first, field_marks, rec_marks, edit);
             n += 1;
         }
     }
@@ -85,7 +142,7 @@ pub fn records_json(recs: &[Rec], data: &[u8], order: Order, issues: &[Issue], f
     o
 }
 
-fn one(o: &mut String, r: &Rec, n: usize, first: &mut bool, field_marks: &HashMap<(u64, &str, &str), Action>, rec_marks: &HashMap<(u64, &str), Action>) {
+fn one(o: &mut String, r: &Rec, n: usize, first: &mut bool, field_marks: &HashMap<usize, Vec<&Mark>>, rec_marks: &HashMap<usize, Vec<&Mark>>, edit: bool) {
     {
         if !*first {
             o.push(',');
@@ -94,8 +151,8 @@ fn one(o: &mut String, r: &Rec, n: usize, first: &mut bool, field_marks: &HashMa
         let name = r.name();
         let _ = write!(o, "{{\"i\":{n},\"name\":{},\"at\":{},\"synth\":{}", jstr(&name), r.at, r.synthesised);
         if !r.synthesised {
-            if let Some(a) = rec_marks.get(&(r.at, name.as_str())) {
-                let _ = write!(o, ",\"mark\":{}", jstr(a.label()));
+            if let Some(m) = rec_marks.get(&n).and_then(|v| v.iter().find(|m| m.field.is_none())) {
+                let _ = write!(o, ",\"mark\":{}", jstr(m.action.label()));
             }
         }
         if r.fields.is_empty() {
@@ -121,9 +178,16 @@ fn one(o: &mut String, r: &Rec, n: usize, first: &mut bool, field_marks: &HashMa
                     }
                 }
             }
-            if let Some(a) = field_marks.get(&(r.at, name.as_str(), f.name)) {
+            if let Some(m) = field_marks.get(&n).and_then(|v| v.iter().find(|m| m.field.as_deref() == Some(f.name))) {
                 if !r.synthesised {
-                    let _ = write!(o, ",\"mark\":{}", jstr(a.label()));
+                    let _ = write!(o, ",\"mark\":{}", jstr(m.action.label()));
+                }
+            }
+            if edit {
+                if let Some(why) = crate::edit::read_only(r, f) {
+                    let _ = write!(o, ",\"ro\":{}", jstr(why));
+                } else {
+                    let _ = write!(o, ",\"h\":{},\"opt\":{}", jstr(&crate::edit::hint(f)), f.optional());
                 }
             }
             o.push('}');

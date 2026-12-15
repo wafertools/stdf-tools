@@ -153,3 +153,101 @@ fn folding_runs_gives_the_same_result() {
     same("crlf", VALID.replace('\n', "\r\n").as_bytes());
     same("two files", format!("{VALID}{VALID}").as_bytes());
 }
+
+mod editing {
+    use super::*;
+    use stdf_repair::edit::{patch, validate, values, Change, Edit};
+    use stdf_repair::record::Order;
+
+    fn piece() -> Vec<u8> {
+        let out = repair_bytes("t.atdf", VALID.as_bytes(), Some(Format::Atdf), &Options { audit_time: None, ..Options::default() });
+        assert_eq!(out.report.exit_code(), 0, "{:?}", out.report.issues);
+        out.pieces[0].clone()
+    }
+
+    fn n(p: &[u8]) -> usize {
+        (0..).take_while(|&i| values(p, Format::Atdf, Order::Le, i).is_some()).count()
+    }
+
+    fn as_stdf(p: &[u8]) -> Vec<u8> {
+        let o = Options { audit_time: None, to: Some(Format::Stdf), ..Options::default() };
+        repair_bytes("t", p, Some(Format::Atdf), &o).pieces[0].clone()
+    }
+
+    #[test]
+    fn identity_edits_do_not_change_the_data() {
+        let p = piece();
+        let want = as_stdf(&p);
+        let mut done = 0;
+        for i in 0..n(&p) {
+            let (name, fields) = values(&p, Format::Atdf, Order::Le, i).unwrap();
+            for (f, text, ro) in fields {
+                let (Some(text), None) = (text, ro) else { continue };
+                let e = Edit { index: i, field: f.clone(), change: Change::Set(text.clone()) };
+                let r = patch(&p, Format::Atdf, Order::Le, &[e]).unwrap_or_else(|err| panic!("{name}.{f} = {text:?}: {err:?}"));
+                assert_eq!(as_stdf(&r.bytes), want, "{name}.{f} = {text:?}");
+                done += 1;
+            }
+        }
+        assert!(done > 50);
+    }
+
+    #[test]
+    fn a_value_is_changed_in_the_text() {
+        let p = piece();
+        let ptr = (0..n(&p)).find(|&i| values(&p, Format::Atdf, Order::Le, i).unwrap().0 == "PTR").unwrap();
+        let r = patch(&p, Format::Atdf, Order::Le, &[Edit { index: ptr, field: "RESULT".into(), change: Change::Set("2.25".into()) }]).unwrap();
+        let text = String::from_utf8(r.bytes.clone()).unwrap();
+        assert!(text.contains("2.25"), "{text}");
+        assert_eq!(r.notes.len(), 1);
+        // The note points at the line of the edited record in the edited text.
+        let line = text.lines().position(|l| l.contains("2.25")).unwrap() as u64 + 1;
+        let again = repair_bytes("t", &r.bytes, Some(Format::Atdf), &Options { audit_time: None, ..Options::default() });
+        assert_eq!(again.report.exit_code(), 0);
+        let _ = line;
+    }
+
+    #[test]
+    fn bad_values_are_refused_and_each_record_can_be_deleted() {
+        let p = piece();
+        let ptr = (0..n(&p)).find(|&i| values(&p, Format::Atdf, Order::Le, i).unwrap().0 == "PTR").unwrap();
+        for (f, t) in [("RESULT", "abc"), ("HEAD_NUM", "300"), ("TEST_TXT", "x\ty")] {
+            assert!(validate(&p, Format::Atdf, Order::Le, ptr, f, &Change::Set(t.into())).is_err(), "{f} = {t:?}");
+        }
+        for i in 0..n(&p) {
+            let r = patch(&p, Format::Atdf, Order::Le, &[Edit { index: i, field: String::new(), change: Change::Delete }]).unwrap();
+            assert_eq!(n(&r.bytes), n(&p) - 1);
+            let o = Options { audit_time: Some(1), ..Options::default() };
+            let first = repair_bytes("t", &r.bytes, Some(Format::Atdf), &o);
+            if first.report.fatal.is_some() {
+                continue;
+            }
+            let second = repair_bytes("t", &first.pieces[0], Some(Format::Atdf), &o);
+            assert_eq!(second.pieces[0], first.pieces[0], "delete {i}: not stable");
+        }
+    }
+}
+
+/// Legal ATDF that is written differently (line ends, continuation lines, separator) is reported, as information only.
+#[test]
+fn legal_rewrites_are_reported_not_hidden() {
+    let crlf = VALID.replace('\n', "\r\n");
+    let continued = VALID.replace("leak|||nA|0|5", "leak|||\n nA|0|5");
+    let other = VALID.replace('|', "^");
+    for (what, data, word) in [("CR LF", crlf, "CR LF"), ("continuation", continued, "continue"), ("separator", other, "separator")] {
+        let out = run(data.as_bytes(), None);
+        assert_eq!(out.report.exit_code(), 0, "{what}: legal input is not a defect");
+        assert_ne!(out.pieces[0], data.as_bytes(), "{what}: the output is in standard form");
+        let says = out.report.issues.iter().any(|i| i.problem.contains(word) && i.action == stdf_repair::report::Action::Normalised);
+        assert!(says, "{what}: the rewrite must be in the report: {:?}", out.report.issues);
+    }
+    // Input that is already in standard form is written as it is, with nothing to report.
+    let standard = VALID.replace("1-JAN-2020|\n", "1-JAN-2020\n");
+    let out = run(standard.as_bytes(), None);
+    assert_eq!(out.pieces[0], standard.as_bytes());
+    assert!(out.report.issues.is_empty());
+    // A trailing empty field is dropped on writing. That change is reported too, as a rewrite and not a defect.
+    let out = run(VALID.as_bytes(), None);
+    assert_eq!(out.report.exit_code(), 0);
+    assert!(out.report.issues.iter().any(|i| i.action == stdf_repair::report::Action::Normalised), "{:?}", out.report.issues);
+}

@@ -45,6 +45,12 @@ pub enum Action {
     Moved,
     /// A value was changed to the nearest legal one.
     Corrected,
+    /// A value was changed by the person using the editor.
+    Edited,
+    /// A record was removed by the person using the editor.
+    Deleted,
+    /// Valid input that is written in the standard form, so the bytes differ. Not a defect, and no data changes.
+    Normalised,
 }
 
 impl Action {
@@ -59,11 +65,14 @@ impl Action {
             Action::Synthesised => "synthesised",
             Action::Moved => "moved",
             Action::Corrected => "corrected",
+            Action::Edited => "edited by you",
+            Action::Deleted => "deleted by you",
+            Action::Normalised => "rewritten",
         }
     }
     /// Counts as a change to the file.
     pub fn changes_file(self) -> bool {
-        self != Action::Kept
+        !matches!(self, Action::Kept | Action::Normalised)
     }
 }
 
@@ -79,6 +88,10 @@ pub struct Issue {
     pub action: Action,
     /// Text describing the value written, if any ("0", "space", ...).
     pub detail: Option<String>,
+    /// Found or made after the file was edited: its position is in the edited file, not the input.
+    pub edited: bool,
+    /// Which record this is about, as (file number, record number from 0), where the record is known.
+    pub link: Option<(usize, usize)>,
 }
 
 #[derive(Default, Debug)]
@@ -121,6 +134,8 @@ impl Report {
             problem: problem.into(),
             action,
             detail,
+            edited: false,
+            link: None,
         });
     }
 
@@ -233,7 +248,7 @@ impl Report {
             }
             let _ = write!(
                 o,
-                "\n    {{\"severity\": {}, \"at\": {}, \"record\": {}, \"field\": {}, \"spec\": {}, \"problem\": {}, \"action\": {}, \"detail\": {}}}",
+                "\n    {{\"severity\": {}, \"at\": {}, \"record\": {}, \"field\": {}, \"spec\": {}, \"problem\": {}, \"action\": {}, \"detail\": {}{}}}",
                 jstr(i.severity.label()),
                 i.at.map(|a| a.to_string()).unwrap_or_else(|| "null".into()),
                 jstr(&i.rec),
@@ -241,7 +256,8 @@ impl Report {
                 jstr(&i.spec),
                 jstr(&i.problem),
                 jstr(i.action.label()),
-                i.detail.as_deref().map(jstr).unwrap_or_else(|| "null".into())
+                i.detail.as_deref().map(jstr).unwrap_or_else(|| "null".into()),
+                format!("{}{}", if i.edited { ", \"edit\": true" } else { "" }, i.link.map(|(p, n)| format!(", \"piece\": {p}, \"index\": {n}")).unwrap_or_default())
             );
         }
         o.push_str("\n  ]\n}\n");
