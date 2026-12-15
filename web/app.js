@@ -97,10 +97,42 @@ $('again').addEventListener('click', () => {
   say('Cleared. Choose files to start.');
 });
 
-async function load(list) {
-  if (!list.length) return;
+// A zip archive is opened here: each STDF or ATDF file inside is added as a file of its own.
+async function openArchives(list) {
+  const out = [];
+  const notes = [];
+  for (const f of list) {
+    const head = new Uint8Array(await f.slice(0, 4).arrayBuffer());
+    const zipped = head[0] === 0x50 && head[1] === 0x4b && (head[2] === 3 || head[2] === 5);
+    if (!zipped) { out.push(f); continue; }
+    try {
+      busy(`Opening ${f.name}…`);
+      const buf = await f.arrayBuffer();
+      const m = await ask({ type: 'unzip', buf }, [buf]);
+      for (const x of m.files) out.push(new File([x.buf], x.name));
+      if (!m.files.length) notes.push(`${f.name}: no STDF or ATDF files in the archive.`);
+      else if (m.skipped) notes.push(`${f.name}: ${plural(m.skipped, 'other file')} in the archive left out.`);
+    } catch (err) {
+      notes.push(`${f.name}: cannot open the archive: ${err.message}`);
+    }
+    busy('');
+  }
+  return { list: out, notes };
+}
+
+async function load(picked) {
+  if (!picked.length) return;
   const warn = $('warn');
   warn.hidden = true;
+  const opened = await openArchives(picked);
+  const list = opened.list;
+  if (opened.notes.length) {
+    warn.textContent = opened.notes.join(' ');
+    warn.hidden = false;
+    say(warn.textContent);
+    if (!list.length && $('start').hidden) alert(warn.textContent);
+  }
+  if (!list.length) return;
   const tooBig = list.find((f) => f.size > 3 * GB);
   if (tooBig) {
     warn.textContent = `${tooBig.name} is ${size(tooBig.size)}. A browser tab can use at most 4 GB of memory, so files over 3 GB cannot be opened here. Use the command-line tool for this file.`;
@@ -165,6 +197,7 @@ function renderList() {
   }
   const pieces = [...files.values()].reduce((a, x) => a + (x.res ? x.res.pieces : 0), 0);
   $('zip').hidden = pieces < 2;
+  $('merge-open').disabled = [...files.values()].filter((e) => e.info && e.info.exit_code !== 2).length < 2;
 }
 
 function remove(id) {
@@ -175,9 +208,12 @@ function remove(id) {
   if (!files.size) { $('again').click(); return; }
   renderList();
   memoryNote();
+  if (merge.open) { merge.result = null; merge.name = ''; drawMerge(); say(`${e.file.name} removed.`); return; }
   if (current === id) select(files.keys().next().value);
   say(`${e.file.name} removed.`);
 }
+
+$('merge-open').addEventListener('click', openMerge);
 
 $('zip').addEventListener('click', async () => {
   busy('Building the zip file…');
@@ -225,6 +261,7 @@ function save(blob, name) {
 // ---- one file ----------------------------------------------------------------------------------------------------
 function select(id, tab = 'Inspect', focus = true) {
   current = id;
+  merge.open = false;
   renderList();
   const entry = files.get(id);
   const { file, info } = entry;
@@ -234,7 +271,7 @@ function select(id, tab = 'Inspect', focus = true) {
   d.append(title, el('div', {}, el('span', { class: `badge b${info.exit_code}` }, HEALTH[info.exit_code]),
     `${info.format || ''} · ${size(file.size)}`));
   const readable = info.exit_code !== 2;
-  const names = readable ? ['Inspect', 'Repair', 'Records', 'Export', 'Original'] : ['Inspect', 'Original'];
+  const names = readable ? ['Inspect', 'Repair', 'Records', 'Export', 'Split', 'Original'] : ['Inspect', 'Original'];
   const tabs = tabset('Views of this file', names, names.includes(tab) ? tab : 'Inspect', `f${id}`, (name, panel, live) => {
     if (name === 'Inspect') panel.append(inspectView(entry));
     else if (name === 'Repair') panel.append(repairView(entry));
@@ -246,6 +283,7 @@ function select(id, tab = 'Inspect', focus = true) {
         panel.append(el('p', { class: 'hint' }, 'Showing the repaired file.'), recordsView(id, entry));
       })();
     } else if (name === 'Export') exportView(entry, panel, live);
+    else if (name === 'Split') splitView(entry, panel);
     else if (name === 'Original') panel.append(originalView(file));
   });
   entry.show = (name) => tabs.open(name);
@@ -457,6 +495,180 @@ async function downloadZip(entry, tabs) {
   for (const t of tabs) out.push({ name: `${stem(entry.file.name)}.${t.name}.csv`, bytes: (await ask({ type: 'export-bytes', id: entry.id, table: t.name })).bytes });
   busy('');
   save(zip(out), `${stem(entry.file.name)}.tables.zip`);
+}
+
+
+// ---- Split and Merge -----------------------------------------------------------------------------------------------
+const COMBINE_LIMIT = GB; // files held for splitting or merging together; above this the command-line program is the way
+
+function madeTable(key, made, caption) {
+  const rows = made.files.map((f, i) => [f.name, num(f.parts), num(f.wafers), size(f.size),
+    el('button', { type: 'button', class: 'small', 'aria-label': `Download ${f.name}`, onclick: async () => {
+      const { bytes } = await ask({ type: 'made-bytes', key, i });
+      save(new Blob([bytes]), f.name);
+    } }, 'Download')]);
+  return table(caption, ['File', 'Parts', 'Wafers', 'Size', ''], rows, [1, 2, 3]);
+}
+
+async function downloadMade(key, made, zipName) {
+  busy('Building the zip file…');
+  const out = [];
+  for (let i = 0; i < made.files.length; i++) out.push({ name: made.files[i].name, bytes: (await ask({ type: 'made-bytes', key, i })).bytes });
+  busy('');
+  save(zip(out), zipName);
+}
+
+function notesList(notes) {
+  return notes.length ? el('div', {}, el('h3', {}, 'What was rebuilt'), el('ul', {}, ...notes.map((n) => el('li', {}, n)))) : el('div');
+}
+
+function splitView(entry, panel) {
+  const { id, file } = entry;
+  entry.splitBy ??= 'wafer';
+  const out = el('div');
+  const by = el('div', { role: 'group', 'aria-label': 'Split by', class: 'seg' });
+  const draw = () => {
+    by.textContent = '';
+    for (const [k, label] of [['wafer', 'Wafer'], ['head', 'Head']]) {
+      by.append(el('button', { type: 'button', 'aria-pressed': String(entry.splitBy === k), onclick: () => { entry.splitBy = k; entry.split = null; out.textContent = ''; draw(); } }, label));
+    }
+  };
+  draw();
+  const go = el('button', { type: 'button', class: 'primary', onclick: async () => {
+    busy('Splitting…');
+    out.textContent = '';
+    try {
+      await ask({ type: 'combine-add', id });
+      entry.split = await ask({ type: 'split', id, by: entry.splitBy, to: '' });
+    } catch (err) {
+      busy('');
+      out.append(el('div', { class: 'notice', role: 'alert' }, String(err.message)));
+      return;
+    }
+    busy('');
+    show();
+    say(`${plural(entry.split.files.length, 'file')} ready.`);
+    out.querySelector('h3')?.focus();
+  } }, 'Split');
+  const show = () => {
+    out.textContent = '';
+    const m = entry.split;
+    if (!m) return;
+    out.append(el('h3', { tabindex: '-1' }, `${plural(m.files.length, 'file')}`), madeTable(`split:${id}`, m, 'Files made by the split'));
+    if (m.files.length > 1) out.append(el('div', { class: 'actions' }, el('button', { type: 'button', class: 'primary', onclick: () => downloadMade(`split:${id}`, m, `${stem(file.name)}.split.zip`) }, 'Download all (zip)')));
+    out.append(el('p', { class: 'hint' }, 'Every file is complete and valid, with its own FAR, MIR and MRR.'), notesList(m.notes));
+  };
+  panel.append(el('p', { class: 'hint' }, 'Splits the file as repaired with the default options. Edits made on the Records tab are not used.'),
+    el('fieldset', {}, el('legend', {}, 'Split'), el('label', { class: 'optrow' }, 'Split by ', by),
+      el('p', { class: 'hint' }, 'A wafer file holds one wafer; a head file holds the parts tested by one test head. Files are named from the lot and the wafer, with characters that are unsafe in file names replaced.')),
+    el('div', { class: 'actions' }, go), out);
+  show();
+}
+
+// The Merge screen takes the place of the file's tabs; the file list stays.
+const merge = { order: [], on: new Set(), check: null, result: null, name: '', to: '', open: false, token: 0 };
+
+function openMerge() {
+  const ready = [...files.values()].filter((e) => e.info && e.info.exit_code !== 2);
+  merge.order = [...merge.order.filter((id) => files.has(id)), ...ready.map((e) => e.id).filter((id) => !merge.order.includes(id))];
+  merge.on = new Set([...merge.on].filter((id) => files.has(id)));
+  if (!merge.on.size) merge.on = new Set(merge.order);
+  merge.check = null;
+  merge.result = null;
+  current = null;
+  merge.open = true;
+  renderList();
+  drawMerge(true);
+}
+
+async function drawMerge(focus = false) {
+  const d = $('detail');
+  d.textContent = '';
+  const title = el('h2', { tabindex: '-1' }, 'Merge files');
+  const back = el('button', { type: 'button', class: 'bare', onclick: () => { select([...files.keys()][0]); $('merge-open').focus(); } }, 'Back to files');
+  d.append(el('div', { class: 'actions' }, back), title,
+    el('p', { class: 'hint' }, 'Joins files of one lot into one complete file. The files are repaired with the default options first. Wafers are kept in the order below.'));
+  const chosen = merge.order.filter((id) => merge.on.has(id));
+  // 1. Choose and order
+  const list = el('ul', { class: 'plain' });
+  merge.order.forEach((id, i) => {
+    const e = files.get(id);
+    const c = el('input', { type: 'checkbox', 'aria-label': `Include ${e.file.name}` });
+    c.checked = merge.on.has(id);
+    c.addEventListener('change', () => { c.checked ? merge.on.add(id) : merge.on.delete(id); merge.result = null; merge.name = ''; drawMerge(); });
+    const move = (to) => { const o = merge.order; [o[i], o[to]] = [o[to], o[i]]; merge.result = null; merge.name = ''; drawMerge(); };
+    const up = el('button', { type: 'button', class: 'small', 'aria-label': `Move ${e.file.name} up`, onclick: () => move(i - 1) }, 'Move up');
+    const dn = el('button', { type: 'button', class: 'small', 'aria-label': `Move ${e.file.name} down`, onclick: () => move(i + 1) }, 'Move down');
+    up.disabled = i === 0;
+    dn.disabled = i === merge.order.length - 1;
+    list.append(el('li', { class: 'optrow' }, c, ` ${e.file.name} `, el('span', { class: 'dim' }, size(e.file.size)), ' ', up, ' ', dn));
+  });
+  d.append(el('fieldset', {}, el('legend', {}, 'Files, in the order of the wafers in the result'), list));
+  const rest = el('div');
+  d.append(rest);
+  if (focus) title.focus({ preventScroll: true });
+  if (chosen.length < 2) { rest.append(el('p', { class: 'hint' }, 'Choose two or more files.')); return; }
+  const total = chosen.reduce((a, id) => a + files.get(id).file.size, 0);
+  if (total > COMBINE_LIMIT) {
+    rest.append(el('div', { class: 'notice', role: 'alert' }, `These files are ${size(total)} together. The page holds every part of every file to merge them, which needs far more memory than that. Use stdf-tools merge on the command line, or choose fewer files.`));
+    return;
+  }
+  // 2. Check
+  const token = (merge.token = (merge.token || 0) + 1);
+  rest.append(el('p', { class: 'dim' }, 'Checking the files…'));
+  let check;
+  try {
+    busy('Reading the files…');
+    for (const id of chosen) await ask({ type: 'combine-add', id });
+    check = (await ask({ type: 'merge-check', ids: chosen })).check;
+  } catch (err) {
+    busy('');
+    rest.textContent = '';
+    rest.append(el('div', { class: 'notice', role: 'alert' }, String(err.message)));
+    return;
+  }
+  busy('');
+  if (token !== merge.token) return;
+  merge.check = check;
+  rest.textContent = '';
+  const mark = (differs, v) => (differs ? el('span', { class: 'differs' }, `${v || '(none)'} — Differs`) : (v || '(none)'));
+  rest.append(el('h3', {}, 'Check'), table('Identity fields of each file', ['Field', ...check.names], check.rows.map((r) => [r.label, ...r.values.map((v) => mark(r.differs, v))])));
+  if (check.blockers.length) rest.append(el('div', { class: 'notice', role: 'alert' }, el('b', {}, 'The files cannot be merged'), el('ul', {}, ...check.blockers.map((b) => el('li', {}, b))),
+    el('p', {}, 'Merge never changes a lot name or combines two runs of one wafer. Take a file out of the list to go on.')));
+  if (check.warnings.length) rest.append(el('div', { class: 'hint' }, el('ul', {}, ...check.warnings.map((b) => el('li', {}, b)))));
+  // 3. Result details
+  const nm = el('input', { type: 'text', value: merge.name || check.name, 'aria-label': 'File name of the result' });
+  nm.addEventListener('input', () => { merge.name = nm.value; });
+  const fmt = el('select', { 'aria-label': 'Format of the result' }, el('option', { value: '' }, 'Same as the first file'), el('option', { value: 'stdf' }, 'STDF'), el('option', { value: 'atdf' }, 'ATDF'));
+  fmt.value = merge.to;
+  fmt.addEventListener('change', () => { merge.to = fmt.value; });
+  const go = el('button', { type: 'button', class: 'primary', onclick: async () => {
+    busy('Merging…');
+    try {
+      merge.result = await ask({ type: 'merge', ids: chosen, to: merge.to, name: nm.value.trim() });
+    } catch (err) {
+      busy('');
+      resultBox.textContent = '';
+      resultBox.append(el('div', { class: 'notice', role: 'alert' }, String(err.message)));
+      return;
+    }
+    busy('');
+    showResult();
+    say('Merge finished.');
+    resultBox.querySelector('h3')?.focus();
+  } }, 'Merge');
+  go.disabled = check.blockers.length > 0;
+  const resultBox = el('div');
+  const showResult = () => {
+    resultBox.textContent = '';
+    if (!merge.result) return;
+    resultBox.append(el('h3', { tabindex: '-1' }, 'Result'), madeTable('merge', merge.result, 'The merged file'), notesList(merge.result.notes));
+  };
+  rest.append(el('h3', {}, 'Result'), el('fieldset', {}, el('legend', {}, 'The merged file'),
+    el('label', { class: 'optrow' }, 'Name ', nm), el('label', { class: 'optrow' }, 'Format ', fmt),
+    el('p', { class: 'hint' }, `${num(check.parts)} parts on ${num(check.wafers)} ${check.wafers === 1 ? 'wafer' : 'wafers'} expected.`)),
+    el('div', { class: 'actions' }, go), el('p', { class: 'hint' }, check.blockers.length ? 'Merge is not available because of the reasons above.' : 'The first file’s header is used, with the earliest start time. Counts and bin totals are rebuilt from the parts.'), resultBox);
+  showResult();
 }
 
 

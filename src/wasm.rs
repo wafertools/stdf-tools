@@ -476,3 +476,168 @@ impl Tables {
         String::from_utf8_lossy(&b[..end]).into_owned()
     }
 }
+
+/// The STDF and ATDF files found inside a zip archive.
+#[wasm_bindgen]
+pub struct Unzipped {
+    files: Vec<(String, Vec<u8>)>,
+    skipped: usize,
+}
+
+#[wasm_bindgen]
+impl Unzipped {
+    pub fn count(&self) -> usize {
+        self.files.len()
+    }
+    pub fn name(&self, i: usize) -> String {
+        self.files[i].0.clone()
+    }
+    pub fn bytes(&self, i: usize) -> Vec<u8> {
+        self.files[i].1.clone()
+    }
+    /// How many other files (CSV, text, folders' copies) were left out.
+    pub fn skipped(&self) -> usize {
+        self.skipped
+    }
+}
+
+/// Open a zip archive: each STDF or ATDF file in it becomes its own input.
+#[wasm_bindgen]
+pub fn unzip(data: &[u8]) -> Result<Unzipped, String> {
+    let (files, skipped) = crate::archive::expand_bytes(data)?;
+    Ok(Unzipped { files, skipped })
+}
+
+/// True when the bytes begin like a zip archive.
+#[wasm_bindgen]
+pub fn is_zip(data: &[u8]) -> bool {
+    crate::archive::is_zip(data)
+}
+
+/// Files held for splitting and merging, by the page's file number.
+#[wasm_bindgen]
+pub struct Combiner {
+    held: std::collections::HashMap<u32, Vec<crate::combine::Source>>,
+}
+
+/// The files a split or a merge made.
+#[wasm_bindgen]
+pub struct Made {
+    files: Vec<crate::combine::Output>,
+}
+
+#[wasm_bindgen]
+impl Made {
+    pub fn count(&self) -> usize {
+        self.files.len()
+    }
+    pub fn name(&self, i: usize) -> String {
+        self.files[i].name.clone()
+    }
+    pub fn parts(&self, i: usize) -> f64 {
+        self.files[i].parts as f64
+    }
+    pub fn wafers(&self, i: usize) -> f64 {
+        self.files[i].wafers as f64
+    }
+    pub fn size(&self, i: usize) -> f64 {
+        self.files[i].bytes.len() as f64
+    }
+    pub fn bytes(&self, i: usize) -> Vec<u8> {
+        self.files[i].bytes.clone()
+    }
+    /// What was rebuilt or left unstated, as a JSON array of strings.
+    pub fn notes(&self) -> String {
+        let mut all: Vec<&str> = Vec::new();
+        for f in &self.files {
+            for n in &f.notes {
+                if !all.contains(&n.as_str()) {
+                    all.push(n);
+                }
+            }
+        }
+        format!("[{}]", all.iter().map(|n| crate::report::jstr(n)).collect::<Vec<_>>().join(","))
+    }
+}
+
+fn to_format(s: &str) -> Option<Format> {
+    match s {
+        "stdf" => Some(Format::Stdf),
+        "atdf" => Some(Format::Atdf),
+        _ => None,
+    }
+}
+
+#[wasm_bindgen]
+impl Combiner {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Combiner {
+        Combiner { held: Default::default() }
+    }
+
+    /// Read and repair a file (as the default options would) and keep it for splitting and merging.
+    /// Returns how many files it holds (more than one when files were joined end to end).
+    pub fn add(&mut self, id: u32, name: &str, data: &[u8]) -> Result<usize, String> {
+        let s = crate::combine::load(name, data, None)?;
+        let n = s.len();
+        self.held.insert(id, s);
+        Ok(n)
+    }
+
+    pub fn remove(&mut self, id: u32) {
+        self.held.remove(&id);
+    }
+
+    pub fn has(&self, id: u32) -> bool {
+        self.held.contains_key(&id)
+    }
+
+    /// Split every file held under `id`. `by` is `wafer` or `head`; `to` is `stdf`, `atdf` or empty for the input's format.
+    /// A zero `now` writes no Audit Trail Record.
+    pub fn split(&self, id: u32, by: &str, to: &str, now: u32) -> Result<Made, String> {
+        let list = self.held.get(&id).ok_or("the file is not loaded")?;
+        let by = if by == "head" { crate::combine::By::Head } else { crate::combine::By::Wafer };
+        let mut files = Vec::new();
+        for s in list {
+            files.extend(crate::combine::split(s, by, to_format(to), if now == 0 { None } else { Some(now) })?);
+        }
+        Ok(Made { files })
+    }
+
+    fn pick(&self, ids: &[u32]) -> Result<Vec<&crate::combine::Source>, String> {
+        let mut v = Vec::new();
+        for id in ids {
+            v.extend(self.held.get(id).ok_or("a file is not loaded")?.iter());
+        }
+        Ok(v)
+    }
+
+    /// What a merge of the files `ids` (in that order) would check: JSON with the identity rows, blockers and notes.
+    pub fn merge_check(&self, ids: &[u32]) -> Result<String, String> {
+        let srcs = self.pick(ids)?;
+        if srcs.len() < 2 {
+            return Err("choose two or more files".into());
+        }
+        let c = crate::combine::merge_check(&srcs);
+        let j = |v: &[String]| format!("[{}]", v.iter().map(|s| crate::report::jstr(s)).collect::<Vec<_>>().join(","));
+        let rows: Vec<String> = c.rows.iter().map(|r| format!("{{\"label\":{},\"values\":{},\"differs\":{}}}", crate::report::jstr(r.label), j(&r.values), r.differs)).collect();
+        let names: Vec<String> = srcs.iter().map(|s| s.name.clone()).collect();
+        Ok(format!(
+            "{{\"names\":{},\"rows\":[{}],\"blockers\":{},\"warnings\":{},\"parts\":{},\"wafers\":{},\"name\":{}}}",
+            j(&names),
+            rows.join(","),
+            j(&c.blockers),
+            j(&c.warnings),
+            c.parts,
+            c.wafers,
+            crate::report::jstr(&c.name)
+        ))
+    }
+
+    pub fn merge(&self, ids: &[u32], to: &str, now: u32, name: &str) -> Result<Made, String> {
+        let srcs = self.pick(ids)?;
+        let name = if name.is_empty() { None } else { Some(name.to_string()) };
+        let out = crate::combine::merge(&srcs, to_format(to), if now == 0 { None } else { Some(now) }, name)?;
+        Ok(Made { files: vec![out] })
+    }
+}

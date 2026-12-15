@@ -93,7 +93,10 @@ With several inputs the exit code is the highest of them. `--dry-run` reports wi
 -q, --quiet           one line per file
 ```
 
-Input may be gzip or bzip2 compressed (recognised from content).
+Input may be gzip or bzip2 compressed (recognised from content), or a zip archive. Each STDF or ATDF file inside an archive
+(`.stdf`, `.std`, `.atdf`, `.atd`, also ending in `.gz` or `.bz2`) is its own input to every command, as tsmap opens a zip as a batch.
+Folders in the archive are ignored and the output is named from the file name alone. Other files in the archive are left out, and
+the number is reported.
 
 ## Inspecting a file
 
@@ -145,6 +148,30 @@ later results leave out limits or units, the ones its first result stated are us
 TSR; `test_text` is the PTR's own text.
 
 Results are written as they are read, so a very large file does not need its whole results table in memory.
+
+## Splitting and merging
+
+```
+stdf-tools split lot.stdf -o wafers/              # one complete file for each wafer: LOT_W01.stdf, LOT_W02.stdf, ...
+stdf-tools split lot.stdf -o heads/ --by head     # one file for each test head
+stdf-tools merge wafers/*.stdf -o lot.stdf        # the files of one lot as one file
+stdf-tools merge a.stdf b.stdf --check            # what would be merged, and what blocks it; writes nothing
+```
+
+Both work on the repaired file, so every output is a complete valid file: one FAR, one MIR, one MRR, and summary records built
+for the parts it holds.
+
+- **Rebuilt:** PCR, HBR and SBR counts are counted from the parts. WRRs stay as the tester wrote them. The MIR is the first
+  input's with the earliest start time, and the MRR carries the latest finish time. An ATR records what was done (`--no-atr` leaves it out).
+- **TSR:** merged files add their counts, minimum, maximum and sums; test time is not stated. A split file keeps each test's
+  name and number but states no statistics, because a wafer's share cannot be read from the lot's totals.
+- **Merge checks:** the files must be of one lot (lot, part type and job agree), have the same wafer configuration and pin
+  maps, and no wafer may be in two of them. Otherwise nothing is written and each reason is printed. A different sublot, node
+  or tester is reported and the first file's is used. Wafers are kept in the order the inputs are given.
+- **Inputs:** zip archives and compressed files work as for the other commands. Several STDF and ATDF files may be mixed;
+  the output is in the first file's format unless `--to` says otherwise.
+
+The page has a **Split** tab for each file and a **Merge…** button above the file list.
 
 ## Several files in one
 

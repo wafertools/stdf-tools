@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use stdf_tools::check::Options;
+use stdf_tools::archive::{plain_name, sources, Source};
 use stdf_tools::{decompress, repair_bytes, Format};
 
 const USAGE: &str = "\
@@ -9,6 +10,8 @@ stdf-tools: repair incomplete or invalid STDF files and report what was wrong
 usage: stdf-tools [repair] INPUT... [-o OUTPUT|DIR] [options]
        stdf-tools inspect INPUT... [--json] [--format FMT]   read-only summary; writes nothing
        stdf-tools export INPUT... -o DIR [--to csv] [--tables LIST]   tables of parts, results, bins, wafers, lots
+       stdf-tools split INPUT... -o DIR [--by wafer|head]   one complete file for each wafer (or head)
+       stdf-tools merge INPUT... -o FILE|DIR   several files of one lot as one complete file
 
   -o, --output PATH     repaired file (one input) or directory (several inputs)
       --report FILE     write the text report here (one input) or into DIR (several); default: print to stderr
@@ -104,18 +107,11 @@ fn parse_args(argv: Vec<String>) -> Result<Args, String> {
     Ok(a)
 }
 
-fn out_path(a: &Args, input: &Path) -> Option<PathBuf> {
+fn out_path(a: &Args, many: bool, input: &Source) -> Option<PathBuf> {
     let o = a.output.as_ref()?;
-    if a.inputs.len() > 1 || o.is_dir() {
-        let name = input.file_name()?;
+    if many || o.is_dir() {
         // A compressed input is written decompressed, so drop the codec suffix.
-        let mut n = name.to_string_lossy().to_string();
-        for ext in [".gz", ".bz2"] {
-            if let Some(s) = n.strip_suffix(ext) {
-                n = s.to_string();
-            }
-        }
-        Some(o.join(n))
+        Some(o.join(plain_name(&input.name)))
     } else {
         Some(o.clone())
     }
@@ -130,11 +126,10 @@ fn numbered(p: &Path, n: usize) -> PathBuf {
     p.with_file_name(name)
 }
 
-fn report_path(base: &Option<PathBuf>, a: &Args, input: &Path, ext: &str) -> Option<PathBuf> {
+fn report_path(base: &Option<PathBuf>, many: bool, input: &Source, ext: &str) -> Option<PathBuf> {
     let b = base.as_ref()?;
-    if a.inputs.len() > 1 || b.is_dir() {
-        let stem = input.file_name()?.to_string_lossy().to_string();
-        Some(b.join(format!("{stem}.{ext}")))
+    if many || b.is_dir() {
+        Some(b.join(format!("{}.{ext}", input.name)))
     } else {
         Some(b.clone())
     }
@@ -145,14 +140,14 @@ fn now() -> u32 {
 }
 
 /// One file: returns its exit code and a line for the summary.
-fn run_one(a: &Args, input: &Path) -> (i32, String, String) {
-    let raw = match std::fs::read(input) {
+fn run_one(a: &Args, many: bool, input: &Source) -> (i32, String, String) {
+    let raw = match input.read() {
         Ok(d) => d,
-        Err(e) => return (2, format!("{}: cannot read: {e}", input.display()), String::new()),
+        Err(e) => return (2, format!("{}: {e}", input.label), String::new()),
     };
     let data = match decompress(raw) {
         Ok(d) => d,
-        Err(e) => return (2, format!("{}: cannot decompress: {e}", input.display()), String::new()),
+        Err(e) => return (2, format!("{}: cannot decompress: {e}", input.label), String::new()),
     };
     let opts = Options {
         synthesise: a.synthesise,
@@ -163,31 +158,31 @@ fn run_one(a: &Args, input: &Path) -> (i32, String, String) {
         audit_time: if a.atr { Some(now()) } else { None },
         ..Options::default()
     };
-    let out = repair_bytes(&input.display().to_string(), &data, a.format, &opts);
+    let out = repair_bytes(&input.label, &data, a.format, &opts);
     let code = out.report.exit_code();
     let text = out.report.to_text();
     if !a.dry_run {
-        if let Some(p) = out_path(a, input) {
+        if let Some(p) = out_path(a, many, input) {
             let n = out.pieces.len();
             for (i, bytes) in out.pieces.iter().enumerate() {
                 // Several files found in one input are written as NAME_001.ext, NAME_002.ext, ...
                 let target = if n > 1 { numbered(&p, i + 1) } else { p.clone() };
                 if let Err(e) = std::fs::write(&target, bytes) {
-                    return (2, format!("{}: cannot write {}: {e}", input.display(), target.display()), text);
+                    return (2, format!("{}: cannot write {}: {e}", input.label, target.display()), text);
                 }
             }
         }
     }
-    if let Some(p) = report_path(&a.report, a, input, "report.txt") {
+    if let Some(p) = report_path(&a.report, many, input, "report.txt") {
         let _ = std::fs::write(p, &text);
     }
-    if let Some(p) = report_path(&a.json, a, input, "report.json") {
+    if let Some(p) = report_path(&a.json, many, input, "report.json") {
         let _ = std::fs::write(p, out.report.to_json());
     }
     let r = &out.report;
     let line = format!(
         "{}: {} - {} records read, {} repaired, {} dropped, {} synthesised; {} error, {} warning",
-        input.display(),
+        input.label,
         match code {
             0 => "clean",
             1 => "repaired",
@@ -248,11 +243,18 @@ fn inspect_main(args: Vec<String>) -> ExitCode {
         return ExitCode::from(2);
     }
     let mut worst = 0;
-    for p in &inputs {
-        let raw = match std::fs::read(p) {
+    let (srcs, notes) = sources(&inputs);
+    for n in &notes {
+        eprintln!("{n}");
+    }
+    if srcs.is_empty() {
+        worst = 2;
+    }
+    for p in &srcs {
+        let raw = match p.read() {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("{}: cannot read: {e}", p.display());
+                eprintln!("{}: {e}", p.label);
                 worst = 2;
                 continue;
             }
@@ -267,12 +269,12 @@ fn inspect_main(args: Vec<String>) -> ExitCode {
         let data = match decompress(raw) {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("{}: cannot decompress: {e}", p.display());
+                eprintln!("{}: cannot decompress: {e}", p.label);
                 worst = 2;
                 continue;
             }
         };
-        let s = stdf_tools::summary::summarise_bytes(&p.display().to_string(), &data, format, compression);
+        let s = stdf_tools::summary::summarise_bytes(&p.label, &data, format, compression);
         worst = worst.max(s.exit_code);
         if json {
             print!("{}", s.to_json());
@@ -359,11 +361,18 @@ fn export_main(args: Vec<String>) -> ExitCode {
         return ExitCode::from(2);
     }
     let mut worst = 0;
-    for p in &inputs {
-        let raw = match std::fs::read(p) {
+    let (srcs, notes) = sources(&inputs);
+    for n in &notes {
+        eprintln!("{n}");
+    }
+    if srcs.is_empty() {
+        worst = 2;
+    }
+    for p in &srcs {
+        let raw = match p.read() {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("{}: cannot read: {e}", p.display());
+                eprintln!("{}: {e}", p.label);
                 worst = 2;
                 continue;
             }
@@ -371,12 +380,12 @@ fn export_main(args: Vec<String>) -> ExitCode {
         let data = match decompress(raw) {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("{}: cannot decompress: {e}", p.display());
+                eprintln!("{}: cannot decompress: {e}", p.label);
                 worst = 2;
                 continue;
             }
         };
-        let mut stem = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+        let mut stem = p.name.clone();
         for ext in [".gz", ".bz2", ".stdf", ".atdf", ".std", ".atd"] {
             if let Some(s) = stem.strip_suffix(ext) {
                 stem = s.to_string();
@@ -389,28 +398,271 @@ fn export_main(args: Vec<String>) -> ExitCode {
         let mut out = match opened {
             Ok(o) => o,
             Err(e) => {
-                eprintln!("{}: cannot write: {e}", p.display());
+                eprintln!("{}: cannot write: {e}", p.label);
                 worst = 2;
                 continue;
             }
         };
-        match export_bytes(&p.display().to_string(), &data, format, &mut out) {
+        match export_bytes(&p.label, &data, format, &mut out) {
             Err(e) => {
-                eprintln!("{}: {e}", p.display());
+                eprintln!("{}: {e}", p.label);
                 worst = 2;
             }
             Ok(x) if x.fatal.is_some() => {
-                eprintln!("{}: cannot be read: {}", p.display(), x.fatal.unwrap_or_default());
+                eprintln!("{}: cannot be read: {}", p.label, x.fatal.unwrap_or_default());
                 worst = 2;
             }
             Ok(x) => {
                 worst = worst.max(x.exit_code);
                 let rows: Vec<String> = tables.iter().map(|&t| format!("{} {}", x.rows[Table::ALL.iter().position(|&a| a == t).unwrap_or(0)], t.name())).collect();
-                println!("{}: {} file(s); rows: {}", p.display(), x.files, rows.join(", "));
+                println!("{}: {} file(s); rows: {}", p.label, x.files, rows.join(", "));
             }
         }
     }
     ExitCode::from(worst as u8)
+}
+
+const SPLIT_USAGE: &str = "\
+stdf-tools split: write one complete file for each wafer (or head) of STDF or ATDF files
+
+usage: stdf-tools split INPUT... -o DIR [options]
+
+  -o, --output DIR      folder for the files; made if it does not exist (required)
+      --by KEY          wafer (default) | head
+      --to FMT          stdf | atdf (default: the input's format)
+      --no-atr          do not add an Audit Trail Record
+      --format FMT      stdf | atdf | auto (default auto: decided from content)
+  -h, --help
+
+Each output has its own FAR, MIR and MRR and is named LOT_WAFER.stdf (LOT_head1.stdf for --by head). The input is repaired
+first, as `repair` would, and the repaired file is what is split. Summary records are rebuilt for the parts each file holds:
+PCR, HBR and SBR counts are counted from the parts; TSR statistics are not stated, because a wafer's share cannot be read
+from the lot's totals. WRRs stay as the tester wrote them.
+
+exit status: 0 done, 2 a file could not be read or split";
+
+/// The files of one input after repair, ready to split or merge.
+fn read_streams(p: &Source, format: Option<Format>) -> Result<Vec<stdf_tools::combine::Source>, String> {
+    let raw = p.read().map_err(|e| format!("{}: {e}", p.label))?;
+    let data = decompress(raw).map_err(|e| format!("{}: cannot decompress: {e}", p.label))?;
+    stdf_tools::combine::load(&p.label, &data, format).map_err(|e| format!("{}: cannot be read: {e}", p.label))
+}
+
+fn parse_format(v: Option<String>) -> Result<Option<Format>, String> {
+    match v.as_deref() {
+        Some("stdf") => Ok(Some(Format::Stdf)),
+        Some("atdf") => Ok(Some(Format::Atdf)),
+        Some("auto") => Ok(None),
+        o => Err(format!("unknown format {}", o.unwrap_or("(none)"))),
+    }
+}
+
+/// `stdf-tools split`.
+fn split_main(args: Vec<String>) -> ExitCode {
+    use stdf_tools::combine::{split, By};
+    let (mut inputs, mut dir, mut format, mut to, mut by, mut atr) = (Vec::<PathBuf>::new(), None::<PathBuf>, None, None, By::Wafer, true);
+    let mut it = args.into_iter();
+    let fail = |m: String| {
+        eprintln!("stdf-tools split: {m}\n\n{SPLIT_USAGE}");
+        ExitCode::from(2)
+    };
+    while let Some(s) = it.next() {
+        match s.as_str() {
+            "-h" | "--help" => {
+                println!("{SPLIT_USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            "-o" | "--output" => match it.next() {
+                Some(v) => dir = Some(v.into()),
+                None => return fail("--output needs a folder".into()),
+            },
+            "--by" => match it.next().as_deref() {
+                Some("wafer") => by = By::Wafer,
+                Some("head") => by = By::Head,
+                o => return fail(format!("cannot split by {}; use wafer or head", o.unwrap_or("(none)"))),
+            },
+            "--to" => match parse_format(it.next()) {
+                Ok(Some(f)) => to = Some(f),
+                _ => return fail("--to needs stdf or atdf".into()),
+            },
+            "--format" => match parse_format(it.next()) {
+                Ok(f) => format = f,
+                Err(e) => return fail(e),
+            },
+            "--no-atr" => atr = false,
+            f if f.starts_with('-') && f.len() > 1 => return fail(format!("unknown option {f}")),
+            _ => inputs.push(s.into()),
+        }
+    }
+    let Some(dir) = dir else { return fail("-o DIR is required".into()) };
+    if inputs.is_empty() {
+        return fail("no input file".into());
+    }
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!("stdf-tools split: cannot make {}: {e}", dir.display());
+        return ExitCode::from(2);
+    }
+    let (srcs, notes) = sources(&inputs);
+    for n in &notes {
+        eprintln!("{n}");
+    }
+    let mut worst = if srcs.is_empty() { 2 } else { 0 };
+    let now = if atr { Some(now()) } else { None };
+    for p in &srcs {
+        let streams = match read_streams(p, format) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("{e}");
+                worst = 2;
+                continue;
+            }
+        };
+        let mut written = 0;
+        for s in &streams {
+            match split(s, by, to, now) {
+                Ok(outs) => {
+                    for o in outs {
+                        if let Err(e) = std::fs::write(dir.join(&o.name), &o.bytes) {
+                            eprintln!("{}: cannot write {}: {e}", p.label, o.name);
+                            worst = 2;
+                            continue;
+                        }
+                        written += 1;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{}: {e}", s.name);
+                    worst = 2;
+                }
+            }
+        }
+        println!("{}: {} file(s) written", p.label, written);
+    }
+    ExitCode::from(worst as u8)
+}
+
+const MERGE_USAGE: &str = "\
+stdf-tools merge: join STDF or ATDF files of one lot into one complete file
+
+usage: stdf-tools merge INPUT... -o FILE|DIR [options]
+
+  -o, --output PATH     the merged file, or a folder (the file is then named LOT_merged.stdf)
+      --to FMT          stdf | atdf (default: the first input's format)
+      --check           show what would be merged and what blocks it; write nothing
+      --no-atr          do not add an Audit Trail Record
+      --format FMT      stdf | atdf | auto (default auto: decided from content)
+  -h, --help
+
+Wafers are kept in the order the inputs are given. The inputs must be of one lot (lot, part type and job agree), have the
+same wafer configuration and pin maps, and no wafer may be in two of them; otherwise nothing is written and each reason
+is printed. The merged file has the first input's header with the earliest start time, one MRR with the latest finish time,
+and PCR, HBR, SBR and TSR rebuilt (counts added; test time is not stated). Inputs are repaired first, as `repair` would.
+
+exit status: 0 done, 2 blocked or a file could not be read";
+
+/// `stdf-tools merge`.
+fn merge_main(args: Vec<String>) -> ExitCode {
+    use stdf_tools::combine::{merge, merge_check};
+    let (mut inputs, mut out, mut format, mut to, mut check, mut atr) = (Vec::<PathBuf>::new(), None::<PathBuf>, None, None, false, true);
+    let mut it = args.into_iter();
+    let fail = |m: String| {
+        eprintln!("stdf-tools merge: {m}\n\n{MERGE_USAGE}");
+        ExitCode::from(2)
+    };
+    while let Some(s) = it.next() {
+        match s.as_str() {
+            "-h" | "--help" => {
+                println!("{MERGE_USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            "-o" | "--output" => match it.next() {
+                Some(v) => out = Some(v.into()),
+                None => return fail("--output needs a file or folder".into()),
+            },
+            "--to" => match parse_format(it.next()) {
+                Ok(Some(f)) => to = Some(f),
+                _ => return fail("--to needs stdf or atdf".into()),
+            },
+            "--format" => match parse_format(it.next()) {
+                Ok(f) => format = f,
+                Err(e) => return fail(e),
+            },
+            "--check" => check = true,
+            "--no-atr" => atr = false,
+            f if f.starts_with('-') && f.len() > 1 => return fail(format!("unknown option {f}")),
+            _ => inputs.push(s.into()),
+        }
+    }
+    if inputs.is_empty() {
+        return fail("no input file".into());
+    }
+    if out.is_none() && !check {
+        return fail("-o FILE is required (or --check)".into());
+    }
+    let (srcs, notes) = sources(&inputs);
+    for n in &notes {
+        eprintln!("{n}");
+    }
+    let mut streams = Vec::new();
+    for p in &srcs {
+        match read_streams(p, format) {
+            Ok(s) => streams.extend(s),
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    if streams.len() < 2 {
+        eprintln!("stdf-tools merge: two or more files are needed to merge (found {})", streams.len());
+        return ExitCode::from(2);
+    }
+    let refs: Vec<&stdf_tools::combine::Source> = streams.iter().collect();
+    let c = merge_check(&refs);
+    if check {
+        println!("{:<10} {}", "", streams.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(" | "));
+        for r in &c.rows {
+            println!("{:<10} {}{}", r.label, r.values.join(" | "), if r.differs { "   <- differs" } else { "" });
+        }
+        println!("{} parts on {} wafers; the merged file would be {}", c.parts, c.wafers, c.name);
+    }
+    for w in &c.warnings {
+        eprintln!("note: {w}");
+    }
+    if !c.blockers.is_empty() {
+        for b in &c.blockers {
+            eprintln!("cannot merge: {b}");
+        }
+        return ExitCode::from(2);
+    }
+    if check {
+        println!("nothing blocks the merge");
+        return ExitCode::SUCCESS;
+    }
+    let merged = match merge(&refs, to, if atr { Some(now()) } else { None }, None) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("stdf-tools merge: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let target = match out {
+        Some(o) if o.is_dir() || o.to_string_lossy().ends_with('/') => {
+            let _ = std::fs::create_dir_all(&o);
+            o.join(&merged.name)
+        }
+        Some(o) => o,
+        None => unreachable!("checked above"),
+    };
+    if let Err(e) = std::fs::write(&target, &merged.bytes) {
+        eprintln!("stdf-tools merge: cannot write {}: {e}", target.display());
+        return ExitCode::from(2);
+    }
+    for n in &merged.notes {
+        eprintln!("note: {n}");
+    }
+    println!("{}: {} parts on {} wafers from {} files", target.display(), merged.parts, merged.wafers, streams.len());
+    ExitCode::SUCCESS
 }
 
 fn main() -> ExitCode {
@@ -422,6 +674,8 @@ fn main() -> ExitCode {
             match first.as_str() {
                 "inspect" => return inspect_main(argv.split_off(1)),
                 "export" => return export_main(argv.split_off(1)),
+                "split" => return split_main(argv.split_off(1)),
+                "merge" => return merge_main(argv.split_off(1)),
                 "repair" => {
                     argv.remove(0);
                     return real_main(argv);
@@ -445,7 +699,19 @@ fn real_main(argv: Vec<String>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if a.inputs.len() > 1 {
+    let (inputs, notes) = sources(&a.inputs);
+    for n in &notes {
+        eprintln!("{n}");
+    }
+    if inputs.is_empty() {
+        return ExitCode::from(2);
+    }
+    let many = inputs.len() > 1;
+    if many && !a.dry_run && a.output.is_none() {
+        eprintln!("stdf-tools: several inputs need -o DIR (or --dry-run)");
+        return ExitCode::from(2);
+    }
+    if many {
         if let Some(o) = &a.output {
             let _ = std::fs::create_dir_all(o);
         }
@@ -453,13 +719,13 @@ fn real_main(argv: Vec<String>) -> ExitCode {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|s| {
-        for _ in 0..a.jobs.min(a.inputs.len()) {
+        for _ in 0..a.jobs.min(inputs.len()) {
             s.spawn(|| loop {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                if i >= a.inputs.len() {
+                if i >= inputs.len() {
                     break;
                 }
-                let r = run_one(&a, &a.inputs[i]);
+                let r = run_one(&a, many, &inputs[i]);
                 results.lock().unwrap().push((i, r));
             });
         }
@@ -470,7 +736,7 @@ fn real_main(argv: Vec<String>) -> ExitCode {
     for (_, (code, line, text)) in &res {
         worst = worst.max(*code);
         println!("{line}");
-        if !a.quiet && a.report.is_none() && a.inputs.len() == 1 {
+        if !a.quiet && a.report.is_none() && !many {
             eprintln!("{text}");
         }
     }

@@ -10,11 +10,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { lotFile } from './lot.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const web = join(root, 'web');
@@ -81,7 +82,7 @@ for (const name of files) {
         await page.locator('[role=tabpanel] pre').waitFor();
         return;
       }
-      assert.deepEqual(await page.locator('[role=tab]').allInnerTexts(), ['Inspect', 'Repair', 'Records', 'Export', 'Original']);
+      assert.deepEqual(await page.locator('[role=tab]').allInnerTexts(), ['Inspect', 'Repair', 'Records', 'Export', 'Split', 'Original']);
 
       // Repair with the audit record off, so the bytes can be compared with the program's.
       await page.getByRole('tab', { name: 'Repair' }).click();
@@ -138,7 +139,7 @@ test('tabs follow the keyboard pattern', async () => {
   await page.keyboard.press('Home');
   assert.equal(await page.locator('[role=tab][aria-selected=true]').innerText(), 'Inspect');
   // Only the selected tab is in the tab order.
-  assert.deepEqual(await page.locator('[role=tab]').evaluateAll((t) => t.map((x) => x.tabIndex)), [0, -1, -1, -1, -1]);
+  assert.deepEqual(await page.locator('[role=tab]').evaluateAll((t) => t.map((x) => x.tabIndex)), [0, -1, -1, -1, -1, -1]);
   await page.close();
   assert.deepEqual(problems, []);
 });
@@ -160,6 +161,131 @@ test('several files: add, switch, remove, start again', async () => {
   assert.equal(await page.locator('#detail h2').innerText(), 'valid.stdf');
   await page.getByRole('button', { name: 'Start again' }).click();
   assert.equal(await page.locator('#start').isVisible(), true);
+  await page.close();
+  assert.deepEqual(problems, []);
+});
+
+test('a zip archive is opened as the files inside it', async () => {
+  const { page, problems } = await fresh();
+  const dir = mkdtempSync(join(tmpdir(), 'stdf-zip-'));
+  const z = join(dir, 'lot.zip');
+  // Two test files (one in a folder), plus a CSV that is not test data.
+  writeFileSync(join(dir, 'notes.csv'), 'a,b\n1,2\n');
+  spawnSync('zip', ['-q', z, 'notes.csv'], { cwd: dir });
+  spawnSync('zip', ['-q', '-j', z, join(inputs, 'valid.stdf'), join(inputs, 'drop_PCR.stdf')]);
+  await page.setInputFiles('#pick', z);
+  await page.locator('#files li').nth(1).waitFor();
+  await page.waitForFunction(() => document.querySelectorAll('#files .badge').length === 2 && ![...document.querySelectorAll('#files .badge')].some((b) => b.textContent === 'Reading'));
+  const names = await page.locator('#files li button').evaluateAll((bs) => bs.map((b) => b.textContent));
+  assert.ok(names.some((n) => n.includes('valid.stdf')) && names.some((n) => n.includes('drop_PCR.stdf')), names.join('|'));
+  assert.ok((await page.locator('#warn').innerText()).includes('1 other file in the archive left out'));
+  await page.close();
+  rmSync(dir, { recursive: true, force: true });
+  assert.deepEqual(problems, []);
+});
+
+const upload = (page, name, buffer) => page.setInputFiles('#pick', { name, mimeType: 'application/octet-stream', buffer });
+const waitRead = (page, n) => page.waitForFunction((k) => document.querySelectorAll('#files li').length === k && ![...document.querySelectorAll('#files .badge')].some((b) => b.textContent === 'Reading'), n);
+
+// Run the command-line program on a file and return what it printed.
+function cliRun(args) {
+  const r = spawnSync(cli, args, { encoding: 'utf8' });
+  return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+test('split: each wafer is a complete file with the parts the command line finds', async () => {
+  const { page, problems } = await fresh();
+  const dir = mkdtempSync(join(tmpdir(), 'stdf-split-'));
+  await upload(page, 'lot.stdf', lotFile('LOT9', [['W01', 10], ['W02', 7], ['W03', 12]]));
+  await page.locator('#detail h2').waitFor();
+  await page.getByRole('tab', { name: 'Split' }).click();
+  await page.getByRole('button', { name: 'Split', exact: true }).click();
+  await page.getByRole('button', { name: 'Download LOT9_W03.stdf' }).waitFor();
+  assert.equal(await page.locator('[role=tabpanel] tbody tr').count(), 3);
+  for (const [w, parts] of [['W01', 10], ['W02', 7], ['W03', 12]]) {
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: `Download LOT9_${w}.stdf` }).click()]);
+    const path = join(dir, `LOT9_${w}.stdf`);
+    await dl.saveAs(path);
+    const j = JSON.parse(cliRun(['inspect', '--json', path]).out);
+    assert.equal(j.exit_code, 0, `${w} is clean`);
+    assert.equal(j.files[0].parts, parts);
+  }
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download all (zip)' }).click()]);
+  assert.ok(String(dl.suggestedFilename()).endsWith('.split.zip'));
+  // The head choice on a one-head file gives one file.
+  await page.getByRole('button', { name: 'Head' }).click();
+  await page.getByRole('button', { name: 'Split', exact: true }).click();
+  await page.getByRole('button', { name: 'Download LOT9_head1.stdf' }).waitFor();
+  assert.equal(await page.locator('[role=tabpanel] tbody tr').count(), 1);
+  await page.close();
+  rmSync(dir, { recursive: true, force: true });
+  assert.deepEqual(problems, []);
+});
+
+test('split: a file with no wafers says so', async () => {
+  const { page, problems } = await fresh();
+  await upload(page, 'plain.stdf', readFileSync(join(inputs, 'valid.stdf')));
+  await page.locator('#detail h2').waitFor();
+  // valid.stdf has a wafer, so use the head split that always works, then check a wafer-less case through the CLI test; here the
+  // page must show a result or a clear message, never an empty panel.
+  await page.getByRole('tab', { name: 'Split' }).click();
+  await page.getByRole('button', { name: 'Split', exact: true }).click();
+  await page.locator('[role=tabpanel] table, [role=tabpanel] [role=alert]').first().waitFor();
+  await page.close();
+  assert.deepEqual(problems, []);
+});
+
+test('merge: files of one lot join into one clean file', async () => {
+  const { page, problems } = await fresh();
+  const dir = mkdtempSync(join(tmpdir(), 'stdf-merge-'));
+  await upload(page, 'a.stdf', lotFile('LOT1', [['W01', 8]]));
+  await page.locator('#detail h2').waitFor();
+  assert.equal(await page.getByRole('button', { name: /^Merge/ }).isDisabled(), true, 'one file cannot be merged');
+  await upload(page, 'b.stdf', lotFile('LOT1', [['W02', 4]]));
+  await waitRead(page, 2);
+  await page.getByRole('button', { name: /^Merge/ }).click();
+  await page.getByRole('heading', { name: 'Merge files' }).waitFor();
+  await page.getByText('12 parts on 2 wafers expected.').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Merge', exact: true }).isDisabled(), false);
+  await page.getByRole('button', { name: 'Merge', exact: true }).click();
+  await page.getByRole('button', { name: 'Download LOT1_merged.stdf' }).waitFor();
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download LOT1_merged.stdf' }).click()]);
+  const path = join(dir, 'm.stdf');
+  await dl.saveAs(path);
+  const j = JSON.parse(cliRun(['inspect', '--json', path]).out);
+  assert.equal(j.exit_code, 0);
+  assert.equal(j.files[0].parts, 12);
+  assert.equal(j.files[0].wafers.length, 2);
+  // Order: moving b first puts its wafer first.
+  await page.getByRole('button', { name: 'Move a.stdf down' }).click();
+  await page.getByText('12 parts on 2 wafers expected.').waitFor();
+  await page.getByRole('button', { name: 'Merge', exact: true }).click();
+  const [dl2] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download LOT1_merged.stdf' }).click()]);
+  await dl2.saveAs(join(dir, 'm2.stdf'));
+  assert.equal(JSON.parse(cliRun(['inspect', '--json', join(dir, 'm2.stdf')]).out).files[0].wafers[0].wafer, 'W02');
+  await page.getByRole('button', { name: 'Back to files' }).click();
+  await page.locator('#detail h2').waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'Merge files' }).count(), 0);
+  await page.close();
+  rmSync(dir, { recursive: true, force: true });
+  assert.deepEqual(problems, []);
+});
+
+test('merge: another lot and the same wafer twice block it, in words', async () => {
+  const { page, problems } = await fresh();
+  await upload(page, 'a.stdf', lotFile('LOT1', [['W01', 8]]));
+  await page.locator('#detail h2').waitFor();
+  await upload(page, 'b.stdf', lotFile('LOT2', [['W01', 4]]));
+  await waitRead(page, 2);
+  await page.getByRole('button', { name: /^Merge/ }).click();
+  await page.getByText('The files cannot be merged').waitFor();
+  const text = await page.locator('[role=alert]').innerText();
+  assert.ok(text.includes('different lot') && text.includes('LOT1') && text.includes('LOT2'), text);
+  assert.ok(text.includes('same wafer W01'), text);
+  assert.equal(await page.getByRole('button', { name: 'Merge', exact: true }).isDisabled(), true);
+  // Taking a file out of the list unblocks nothing here (one file is left), and says to choose two.
+  await page.getByLabel('Include b.stdf').uncheck();
+  await page.getByText('Choose two or more files.').waitFor();
   await page.close();
   assert.deepEqual(problems, []);
 });

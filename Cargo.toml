@@ -32,6 +32,8 @@ required-features = ["cli"]
 # Pure-Rust codecs for .gz and .bz2 input; the core builds without them for wasm32.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 bzip2 = "0.6"
+# Zip archives of test files, as tsmap reads them. Pure-Rust methods only, so the browser build needs no C toolchain.
+zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate64", "bzip2"] }
 wasm-bindgen = { version = "0.2", optional = true }
 console_error_panic_hook = { version = "0.1", optional = true }
 

@@ -25,7 +25,7 @@
   <label id="drop" tabindex="0">
     <input id="pick" type="file" multiple hidden>
     <strong>Drop STDF or ATDF files here</strong>
-    <span>or click to choose files. Compressed files (.gz, .bz2) are fine.</span>
+    <span>or click to choose files. Compressed files (.gz, .bz2) and zip archives are fine.</span>
   </label>
   <div id="warn" class="notice" hidden></div>
   <section class="can" aria-labelledby="can-h">
@@ -34,6 +34,8 @@
       <li><b>Inspect</b> a file: what it holds, and whether it is sound.</li>
       <li><b>Repair</b> a damaged or incomplete file, with a report that names the specification section for every change.</li>
       <li><b>Convert</b> between STDF and ATDF.</li>
+      <li><b>Export</b> parts, results, bins, wafers and lots as CSV tables.</li>
+      <li><b>Split</b> a lot into one file for each wafer, or <b>merge</b> the files of one lot into one.</li>
     </ul>
     <p class="hint">Every repair follows the STDF or ATDF specification. A value the specification cannot express is written as a
     marked placeholder, never as a measurement.</p>
@@ -47,6 +49,7 @@
     <p id="files-note" class="hint" hidden></p>
     <div class="side-actions">
       <button id="add" type="button">Add files</button>
+      <button id="merge-open" type="button" disabled>Merge&hellip;</button>
       <button id="zip" type="button" hidden>Download all as zip</button>
       <button id="again" type="button" class="bare">Start again</button>
     </div>

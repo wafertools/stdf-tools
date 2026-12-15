@@ -137,3 +137,4 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .seg { display: inline-flex; vertical-align: middle; }
 .seg button { border-radius: 4px; }
 .seg button[aria-pressed="true"] { background: var(--bg-selected); border-color: var(--accent); }
+ul.plain { list-style: none; padding: 0; margin: 0; }
