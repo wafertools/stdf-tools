@@ -17,6 +17,7 @@ pub mod report;
 pub mod stdf;
 pub mod summary;
 pub mod time;
+pub mod usual;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 
@@ -97,7 +98,7 @@ fn finish(recs: Vec<record::Rec>, data: &[u8], order: record::Order, same: Forma
     let mut pieces = Vec::new();
     let mut kept = Vec::new();
     for g in groups {
-        let recs = check::repair(g, order, opts, report);
+        let recs = check::repair(g, data, order, opts, report);
         report.records_repaired += recs.iter().filter(|r| r.repaired).count() as u64;
         report.records_written += recs.iter().map(|r| r.count()).sum::<u64>();
         pieces.push(match opts.to.unwrap_or(same) {

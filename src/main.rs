@@ -23,6 +23,7 @@ usage: stdf-tools [repair] INPUT... [-o OUTPUT|DIR] [options]
       --no-synthesise   do not create missing FAR/MIR/PCR/MRR or PIR/PRR, WIR/WRR partners
       --drop-unclosed-parts  drop a part that has no PRR instead of closing it with a placeholder PRR
       --drop-unknown    drop records of a type the spec does not define
+      --add-summaries   add HBR, SBR and TSR records, counted from the parts and results, when the file has none
   -j, --jobs N          files repaired at once (default: all cores)
   -q, --quiet           print only the summary line per file
   -h, --help
@@ -41,6 +42,7 @@ struct Args {
     synthesise: bool,
     drop_unknown: bool,
     drop_unclosed: bool,
+    add_summaries: bool,
     no_fold: bool,
     jobs: usize,
     quiet: bool,
@@ -59,6 +61,7 @@ fn parse_args(argv: Vec<String>) -> Result<Args, String> {
         synthesise: true,
         drop_unknown: false,
         drop_unclosed: false,
+        add_summaries: false,
         no_fold: false,
         jobs: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
         quiet: false,
@@ -88,6 +91,7 @@ fn parse_args(argv: Vec<String>) -> Result<Args, String> {
             }
             "--dry-run" => a.dry_run = true,
             "--no-atr" => a.atr = false,
+            "--add-summaries" => a.add_summaries = true,
             "--no-synthesise" => a.synthesise = false,
             "--drop-unknown" => a.drop_unknown = true,
             "--drop-unclosed-parts" => a.drop_unclosed = true,
@@ -153,6 +157,7 @@ fn run_one(a: &Args, many: bool, input: &Source) -> (i32, String, String) {
         synthesise: a.synthesise,
         drop_unknown: a.drop_unknown,
         drop_unclosed_parts: a.drop_unclosed,
+        add_summaries: a.add_summaries,
         fold_runs: !a.no_fold,
         to: a.to,
         audit_time: if a.atr { Some(now()) } else { None },

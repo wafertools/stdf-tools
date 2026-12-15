@@ -51,7 +51,7 @@ const say = (text) => { $('live').textContent = ''; setTimeout(() => { $('live')
 const busy = (text) => { $('busy').hidden = !text; if (text) $('busy-text').textContent = text; };
 
 const HEALTH = ['Clean', 'Repairable', 'Unreadable'];
-const defaultOpts = () => ({ format: 'auto', to: 'keep', synthesise: true, dropUnknown: false, dropUnclosed: false, addAtr: true });
+const defaultOpts = () => ({ format: 'auto', to: 'keep', synthesise: true, dropUnknown: false, dropUnclosed: false, addSummaries: false, addAtr: true });
 
 // ---- tabs (WAI-ARIA tabs pattern: roving focus, arrow keys, Home and End) -------------------------------------------
 function tabset(label, names, active, idBase, onOpen) {
@@ -63,6 +63,9 @@ function tabset(label, names, active, idBase, onOpen) {
   let token = 0;
   const open = (n) => {
     btns.forEach((b) => { const on = b.textContent === n; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; });
+    // On a narrow screen the tab row scrolls sideways; keep the open tab in view.
+    const sel = btns.find((b) => b.textContent === n);
+    if (sel && list.scrollWidth > list.clientWidth) list.scrollLeft = Math.max(0, sel.offsetLeft - list.offsetLeft - 24);
     panel.setAttribute('aria-labelledby', slug(n));
     panel.textContent = '';
     const mine = ++token;
@@ -190,16 +193,18 @@ function renderList() {
   for (const [id, e] of files) {
     const h = e.info ? e.info.exit_code : null;
     const joined = e.info && e.info.files && e.info.files.length > 1 ? ` · ${e.info.files.length} files joined` : '';
+    const state = e.res?.edited ? ' · edited' : e.res && !e.res.fatal ? ' · repaired' : '';
     const b = el('button', { type: 'button', 'aria-current': String(id === current) },
       el('span', { class: h == null ? 'badge' : `badge b${h}` }, h == null ? 'Reading' : HEALTH[h]),
-      el('span', { class: 'name' }, e.file.name), el('small', {}, size(e.file.size) + joined));
+      el('span', { class: 'name' }, e.file.name), el('small', {}, size(e.file.size) + joined + state));
     b.addEventListener('click', () => { if (e.info) select(id); });
     const rm = el('button', { type: 'button', class: 'bare small', 'aria-label': `Remove ${e.file.name}`, onclick: () => remove(id) }, 'Remove');
-    ul.append(el('li', {}, b, rm));
+    ul.append(el('li', { class: 'file' }, b, rm));
   }
   const pieces = [...files.values()].reduce((a, x) => a + (x.res ? x.res.pieces : 0), 0);
   $('zip').hidden = pieces < 2;
   $('merge-open').disabled = [...files.values()].filter((e) => e.info && e.info.exit_code !== 2).length < 2;
+  $('merge-open').setAttribute('aria-current', String(merge.open));
 }
 
 function remove(id) {
@@ -282,7 +287,7 @@ function select(id, tab = 'Inspect', focus = true) {
         if (!entry.res) { panel.append(el('p', { class: 'dim' }, 'Repairing the file with the default options first…')); await runRepair(entry); }
         if (!live()) return;
         panel.textContent = '';
-        panel.append(el('p', { class: 'hint' }, 'Showing the repaired file.'), recordsView(id, entry));
+        panel.append(recordsView(id, entry));
       })();
     } else if (name === 'Export') exportView(entry, panel, live);
     else if (name === 'Split') splitView(entry, panel);
@@ -326,6 +331,9 @@ function table(caption, heads, rows, numeric = []) {
   return rows.length > 2000 ? el('div', {}, wrap, el('p', { class: 'hint' }, `Showing the first 2,000 of ${num(rows.length)} rows. The JSON summary has all of them.`)) : wrap;
 }
 
+// "A", "A and B", "A, B and C".
+const listing = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+
 function compare(stated, measured, differs) {
   if (stated == null) return el('span', {}, 'Not stated');
   return differs ? el('span', { class: 'differs' }, 'Differs') : el('span', { class: 'match' }, 'Match');
@@ -340,8 +348,20 @@ function inspectView(entry) {
   if (info.top_defects.length) {
     box.append(el('ul', {}, ...info.top_defects.map((x) => el('li', {}, `${num(x.count)} × ${x.record}: ${x.problem} (${x.spec})`))));
   }
+  // Records most files hold that this one lacks, and which of them the repair can add from the file's own records.
+  const usual = (info.files || []).flatMap((f) => f.usual_missing || []);
+  const addable = [...new Set(usual.filter((u) => u.can_add).map((u) => u.record))];
+  if (h === 0 && usual.length) box.append(el('p', { class: 'sub' }, 'Some records and values most files hold are missing. The file is valid without them; see below.'));
   const acts = el('div', { class: 'actions' });
   if (h === 1) acts.append(el('button', { type: 'button', class: 'primary', onclick: async () => { entry.show('Repair'); await runRepair(entry); entry.show('Repair'); } }, 'Repair this file'));
+  if (addable.length && h !== 2) {
+    acts.append(el('button', { type: 'button', class: h === 0 ? 'primary' : '', onclick: async () => {
+      entry.opts.addSummaries = true;
+      entry.show('Repair');
+      await runRepair(entry);
+      entry.show('Repair');
+    } }, `${h === 1 ? 'Repair and add' : 'Add'} the ${listing(addable)}`));
+  }
   if (h === 0) acts.append(el('button', { type: 'button', onclick: () => entry.show('Repair') }, 'Open the Repair tab'));
   const base = stem(file.name);
   acts.append(el('button', { type: 'button', onclick: () => save(new Blob([entry.text], { type: 'text/plain' }), base + '.summary.txt') }, 'Summary (text)'),
@@ -357,11 +377,18 @@ function inspectView(entry) {
     const pct = f.parts ? ` (${((f.passed * 100) / f.parts).toFixed(1)}%)` : '';
     s.append(el('div', { class: 'summary' }, stat('parts', num(f.parts)), stat('good', num(f.passed) + pct), stat('failed', num(f.failed)),
       stat('wafers', num(f.wafers.length)), stat('tests', num(f.tests)), stat('records', num(f.records))));
+    if (f.usual_missing?.length) {
+      s.append(el('h3', {}, 'Usually present, missing here'),
+        el('ul', { class: 'usual' }, ...f.usual_missing.map((u) => el('li', {}, u.note, u.can_add ? el('span', { class: 'can' }, ' Can be added.') : ''))),
+        el('p', { class: 'hint' }, f.usual_missing.some((u) => u.can_add)
+          ? 'The specification does not require these. The ones that can be added are counted from the parts and results in this file; nothing is made up. Use the button above, or the option on the Repair tab.'
+          : 'The specification does not require these. The file holds no data to fill them in, so they cannot be added.'));
+    }
     s.append(el('h3', {}, 'What the file states, and what was counted'),
-      table('Stated and counted totals', ['', 'Stated', 'Counted', 'Result'], [
+      el('div', { class: 'narrow' }, table('Stated and counted totals', ['', 'Stated', 'Counted', 'Result'], [
         ['Parts', f.stated_parts == null ? '–' : num(f.stated_parts), num(f.parts), compare(f.stated_parts, f.parts, f.parts_differ)],
         ['Good parts', f.stated_good == null ? '–' : num(f.stated_good), num(f.passed), compare(f.stated_good, f.passed, f.good_differs)],
-      ], [1, 2]),
+      ], [1, 2])),
       el('p', { class: 'hint' }, 'Stated totals come from the PCR. A part counts as good when its PRR says it passed.'));
     const kv = (pairs) => el('dl', { class: 'kv' }, ...pairs.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v || '–')]));
     s.append(el('h3', {}, 'Lot'), kv([['Lot', f.lot], ['Sublot', f.sublot], ['Part type', f.part_type], ['Job', f.job], ['Tester', f.tester], ['Node', f.node],
@@ -435,7 +462,6 @@ async function exportView(entry, panel, live) {
     const n = roughRows(entry.info, key);
     return el('label', { class: 'optrow' }, c, ` ${label}: ${what}`, el('span', { class: 'dim' }, ` (about ${num(n)} ${n === 1 ? 'row' : 'rows'})`));
   });
-  const fmt = el('div', { role: 'group', 'aria-label': 'Format', class: 'seg' }, el('button', { type: 'button', 'aria-pressed': 'true' }, 'CSV'));
   const out = el('div');
   const go = el('button', { type: 'button', class: 'primary', onclick: async () => {
     const chosen = TABLES.map(([k]) => k).filter((k) => choice[k]);
@@ -452,13 +478,12 @@ async function exportView(entry, panel, live) {
     }
     busy('');
     drawResult();
-    say(`Tables ready: ${entry.exp.map((t) => `${t.name} ${num(t.rows)} rows`).join(', ')}.`);
+    say(`Tables ready: ${entry.exp.map((t) => `${t.name} ${plural(t.rows, 'row')}`).join(', ')}.`);
     out.querySelector('h3')?.focus();
   } }, 'Prepare tables');
   go.disabled = !TABLES.some(([k]) => choice[k]);
   w.append(el('fieldset', {}, el('legend', {}, 'Tables'), ...boxes,
-    el('label', { class: 'optrow' }, 'Format ', fmt),
-    el('p', { class: 'hint' }, 'Results are one row for each result. A row that holds a value the repair wrote has written_by_tool set to true, so a placeholder is never mistaken for a measurement. Times are the tester’s local time; no time zone is applied.')),
+    el('p', { class: 'hint' }, 'The tables are CSV files. Results are one row for each result. A row that holds a value the repair wrote has written_by_tool set to true, so a placeholder is never mistaken for a measurement. Times are the tester’s local time; no time zone is applied.')),
     el('div', { class: 'actions' }, go), out);
   panel.append(w);
 
@@ -528,7 +553,7 @@ function splitView(entry, panel) {
   const { id, file } = entry;
   entry.splitBy ??= 'wafer';
   const out = el('div');
-  const by = el('div', { role: 'group', 'aria-label': 'Split by', class: 'seg' });
+  const by = el('div', { role: 'group', 'aria-labelledby': `split-by-${id}`, class: 'seg' });
   const draw = () => {
     by.textContent = '';
     for (const [k, label] of [['wafer', 'Wafer'], ['head', 'Head']]) {
@@ -561,7 +586,7 @@ function splitView(entry, panel) {
     out.append(el('p', { class: 'hint' }, 'Every file is complete and valid, with its own FAR, MIR and MRR.'), notesList(m.notes));
   };
   panel.append(el('p', { class: 'hint' }, 'Splits the file as repaired with the default options. Edits made on the Records tab are not used.'),
-    el('fieldset', {}, el('legend', {}, 'Split'), el('label', { class: 'optrow' }, 'Split by ', by),
+    el('fieldset', {}, el('legend', {}, 'Split'), el('div', { class: 'optrow' }, el('span', { id: `split-by-${id}` }, 'Split by '), by),
       el('p', { class: 'hint' }, 'A wafer file holds one wafer; a head file holds the parts tested by one test head. Files are named from the lot and the wafer, with characters that are unsafe in file names replaced.')),
     el('div', { class: 'actions' }, go), out);
   show();
@@ -688,7 +713,12 @@ function repairView(entry) {
   to.value = o.to;
   to.addEventListener('change', () => { o.to = to.value; stale(); });
   const note = el('div', { class: 'notice stale', hidden: '' }, 'The options changed after the last repair. Repair again to use them.');
-  const stale = () => { note.hidden = !(entry.res && entry.repairedWith !== JSON.stringify(o)); };
+  // The button is only offered when a repair would change something: before the first one, or after an option changed.
+  const stale = () => {
+    const changed = !!entry.res && entry.repairedWith !== JSON.stringify(o);
+    note.hidden = !changed;
+    go.hidden = !!entry.res && !changed;
+  };
   const result = el('div');
   const go = el('button', { type: 'button', class: 'primary', onclick: async () => {
     if (entry.res?.edited && !confirm('This file has edits. Repairing again removes them. Continue?')) return;
@@ -696,14 +726,16 @@ function repairView(entry) {
     draw();
     result.querySelector('h3')?.focus();
   } }, entry.res ? 'Repair again' : 'Repair');
+  const goRow = el('div', { class: 'actions' }, go);
   w.append(el('fieldset', {}, el('legend', {}, 'Options'),
     el('label', { class: 'optrow' }, 'Output format ', to),
     check('synthesise', 'Add records the file is missing (FAR, MIR, PIR, PRR, WIR, WRR, PCR, MRR)'),
     check('dropUnclosed', 'Remove parts that never finished, instead of closing them'),
     check('dropUnknown', 'Remove records with unknown types'),
+    check('addSummaries', 'Add summary records the file does not have (HBR, SBR, TSR), counted from its parts and results'),
     check('addAtr', 'Add an audit record (ATR) when the file changes'),
     el('p', { class: 'hint' }, 'The Records tab, and every later action, uses the file as repaired with these options.')),
-    el('div', { class: 'actions' }, go), note, result);
+    note, goRow, result);
   const draw = () => {
     result.textContent = '';
     go.textContent = entry.res ? 'Repair again' : 'Repair';
@@ -720,8 +752,16 @@ function repairResult(entry) {
   const { file, res, id } = entry;
   const s = res.report.summary || {};
   const w = el('div');
-  w.append(el('h3', { tabindex: '-1' }, 'Result'), el('div', {}, el('span', { class: `badge b${res.exit}` }, EXIT[res.exit]), `${res.report.format || ''} · ${res.seconds.toFixed(2)} s`));
+  // Summary records added because they were asked for: the file had no defect, but it did change.
+  const added = res.report.issues.filter((i) => i.severity === 'info' && i.action === 'synthesised' && ['HBR', 'SBR', 'TSR'].includes(i.record) && !i.edit);
+  const label = res.exit === 0 && added.length ? 'Records added' : EXIT[res.exit];
+  w.append(el('h3', { tabindex: '-1' }, 'Result'), el('div', {}, el('span', { class: `badge b${res.exit}` }, label), `${res.report.format || ''} · ${res.seconds.toFixed(2)} s`));
   if (res.fatal) return (w.append(el('div', { class: 'notice' }, res.fatal)), w);
+  if (added.length) {
+    const what = listing(added.map((i) => i.problem.match(/(\d+ [A-Z]{3})/)?.[1] || i.record));
+    w.append(el('div', { class: 'notice added' }, el('b', {}, `Added: ${what}. `),
+      'They are counted from the parts and results in this file. Download the repaired file to keep them.'));
+  }
   const stat = (label, v) => el('div', {}, el('b', {}, String(v ?? 0)), el('span', {}, label));
   w.append(el('div', { class: 'summary' }, stat('records read', s.records_read), stat('written', s.records_written),
     stat('repaired', s.records_repaired), stat('dropped', s.records_dropped), stat('added', s.records_synthesised),
@@ -770,9 +810,8 @@ function issuesView(res, goto) {
   const anyEdit = issues.some((i) => i.edit);
   if (!issues.length) return el('p', {}, 'No problems were found.');
   const wrap = el('div');
-  const sev = el('select', {}, ...['all', 'error', 'warning', 'info'].map((v) => el('option', { value: v }, v === 'all' ? 'All severities' : v)));
-  const q = el('input', { type: 'search', placeholder: 'Search issues', 'aria-label': 'Search issues' });
-  q.style.cssText = 'font:inherit;padding:5px 10px;border-radius:6px;border:1px solid var(--line);background:var(--bg-in);color:var(--text)';
+  const sev = el('select', { 'aria-label': 'Severity' }, ...[['all', 'All severities'], ['error', 'Errors'], ['warning', 'Warnings'], ['info', 'Information']].map(([v, t]) => el('option', { value: v }, t)));
+  const q = el('input', { type: 'search', class: 'find', placeholder: 'Search issues', 'aria-label': 'Search issues' });
   const count = el('span', { class: 'dim' });
   const tb = el('tbody');
   const draw = () => {
@@ -782,7 +821,7 @@ function issuesView(res, goto) {
     count.textContent = `${rows.length} of ${issues.length}`;
     for (const i of rows.slice(0, 1000)) {
       tb.append(el('tr', {}, el('td', { class: `sev-${i.severity}` }, i.severity), el('td', { class: 'mono' }, i.at == null ? '–' : String(i.at) + (anyEdit && !i.edit ? ' (original)' : '')),
-        el('td', {}, i.piece == null ? i.record + (i.field ? ' · ' + i.field : '') : el('button', { type: 'button', class: 'link', title: 'Show this record', onclick: () => goto(i.piece, i.index, i.field) }, `${i.record}${i.field ? ' · ' + i.field : ''} #${i.index + 1}`)), el('td', {}, i.spec),
+        el('td', {}, i.piece == null ? i.record + (i.field ? ' · ' + i.field : '') : el('button', { type: 'button', class: 'link', title: 'Show this record', onclick: () => goto(i.piece, i.index, i.field) }, `${i.record}${i.field ? ' · ' + i.field : ''} #${i.index + 1}`)), el('td', { class: 'spec' }, i.spec),
         el('td', {}, i.problem + (i.detail ? ` (${i.detail})` : '')), el('td', {}, i.action)));
     }
     if (rows.length > 1000) tb.append(el('tr', {}, el('td', { colspan: '6', class: 'dim' }, `Showing the first 1000. Narrow the search, or download the report for all ${rows.length}.`)));
@@ -790,7 +829,8 @@ function issuesView(res, goto) {
   sev.addEventListener('change', draw);
   q.addEventListener('input', draw);
   wrap.append(el('div', { class: 'filters' }, sev, q, count),
-    el('table', {}, el('thead', {}, el('tr', {}, ...['Severity', 'At', 'Record · field', 'Spec', 'Problem', 'Action'].map((h) => el('th', {}, h)))), tb));
+    el('div', { class: 'scroll tall', role: 'region', 'aria-label': 'Issues', tabindex: '0' },
+      el('table', { class: 'issues' }, el('thead', {}, el('tr', {}, ...['Severity', 'At', 'Record · field', 'Spec', 'Problem', 'Action'].map((h) => el('th', { scope: 'col' }, h)))), tb)));
   draw();
   return wrap;
 }
@@ -862,8 +902,7 @@ function recordsView(id, entry) {
   const info = el('span');
   const prev = el('button', { type: 'button' }, 'Previous');
   const next = el('button', { type: 'button' }, 'Next');
-  const jump = el('input', { type: 'number', min: '1', 'aria-label': 'Go to record number' });
-  jump.style.cssText = 'width:90px;font:inherit;padding:5px;border-radius:6px;border:1px solid var(--line);background:var(--bg-in);color:var(--text)';
+  const jump = el('input', { type: 'number', min: '1', class: 'jump', 'aria-label': 'Go to record number' });
   const sel = res.pieces > 1 ? el('select', { 'aria-label': 'File' }, ...Array.from({ length: res.pieces }, (_, i) => el('option', { value: i }, `File ${i + 1}`))) : null;
   if (sel) sel.value = String(piece);
 
@@ -966,9 +1005,10 @@ function recordsView(id, entry) {
   finder.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(timer); search(); } else if (e.key === 'Escape' && finder.value) { finder.value = ''; search(); } });
   clear.onclick = () => { finder.value = ''; kindSel.value = ''; search(); };
   clear.hidden = !searching();
-  wrap.append(el('p', { class: 'hint' }, 'Values the tool wrote are highlighted orange and say what they are. A placeholder is not a measurement. Values you changed are highlighted blue.'),
+  wrap.append(el('p', { class: 'hint legend' }, 'Showing the repaired file. Key: ', el('span', { class: 'mk' }, 'written by the tool'),
+    ' (the note says what it is; a placeholder is not a measurement), ', el('span', { class: 'mk me' }, 'changed by you'), '.'),
     el('div', { class: 'bar' },
-      el('div', { class: 'pager' }, ...(sel ? [sel] : []), prev, next, info, el('span', { class: 'grow' }), editLabel, el('label', {}, hide, ' Hide missing fields'), 'Go to', jump),
+      el('div', { class: 'pager' }, ...(sel ? [sel] : []), prev, next, info, el('span', { class: 'grow' }), editLabel, el('label', {}, hide, ' Hide missing fields'), el('label', {}, 'Go to ', jump)),
       el('div', { class: 'pager' }, kindSel, finder, clear)),
     errs, list);
   loadTypes();

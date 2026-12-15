@@ -190,7 +190,7 @@ impl Repaired {
     /// Apply edits to one piece and check the result again. `edits` is lines of `index TAB kind TAB field TAB text`.
     /// An error lists what was refused, one `index TAB field TAB reason` per line; nothing is changed then.
     #[allow(clippy::too_many_arguments)]
-    pub fn apply_edits(&mut self, piece: usize, edits: &str, synthesise: bool, drop_unknown: bool, drop_unclosed_parts: bool, add_atr: bool, now: u32) -> Result<(), String> {
+    pub fn apply_edits(&mut self, piece: usize, edits: &str, synthesise: bool, drop_unknown: bool, drop_unclosed_parts: bool, add_summaries: bool, add_atr: bool, now: u32) -> Result<(), String> {
         let list = edit::parse_edits(edits)?;
         let Some(source) = self.out.pieces.get(piece) else { return Err("no such file".into()) };
         // Where the marks and issue links of this file are now, so that they can be found again after the edit.
@@ -201,7 +201,7 @@ impl Repaired {
         let patched = edit::patch_carry(source, self.format, self.out.order, &list, &carry).map_err(|errs| {
             errs.iter().map(|e| format!("{}\t{}\t{}", e.index, e.field, e.message)).collect::<Vec<_>>().join("\n")
         })?;
-        let opts = Options { synthesise, drop_unknown, drop_unclosed_parts, audit_time: if add_atr { Some(now) } else { None }, to: None, ..Options::default() };
+        let opts = Options { synthesise, drop_unknown, drop_unclosed_parts, add_summaries, audit_time: if add_atr { Some(now) } else { None }, to: None, ..Options::default() };
         let mut fresh = repair_bytes(&self.out.report.file, &patched.bytes, Some(self.format), &opts);
         if let Some(f) = &fresh.report.fatal {
             return Err(format!("0\t\tthe edited file cannot be read: {f}"));
@@ -333,9 +333,9 @@ fn fmt(s: &str) -> Option<Format> {
 /// `format` and `to` are "stdf", "atdf", or anything else for "decide from the content" / "keep the input's format".
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
-pub fn repair(name: &str, data: &[u8], format: &str, to: &str, synthesise: bool, drop_unknown: bool, drop_unclosed_parts: bool, add_atr: bool, now: u32) -> Repaired {
+pub fn repair(name: &str, data: &[u8], format: &str, to: &str, synthesise: bool, drop_unknown: bool, drop_unclosed_parts: bool, add_summaries: bool, add_atr: bool, now: u32) -> Repaired {
     console_error_panic_hook::set_once();
-    let opts = Options { synthesise, drop_unknown, drop_unclosed_parts, audit_time: if add_atr { Some(now) } else { None }, to: fmt(to), ..Options::default() };
+    let opts = Options { synthesise, drop_unknown, drop_unclosed_parts, add_summaries, audit_time: if add_atr { Some(now) } else { None }, to: fmt(to), ..Options::default() };
     // Compressed input arrives as raw bytes with no file name to go by, so it is recognised by content.
     let (bytes, note) = match decompress(data.to_vec()) {
         Ok(b) => (b, None),

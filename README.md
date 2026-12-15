@@ -89,6 +89,7 @@ With several inputs the exit code is the highest of them. `--dry-run` reports wi
     --no-synthesise   do not create missing records
     --drop-unknown    drop record types the spec does not define
     --drop-unclosed-parts  drop a part that has no PRR, instead of closing it with a placeholder PRR
+    --add-summaries   add HBR, SBR and TSR records, counted from the parts and results, when the file has none
 -j, --jobs N          files repaired at the same time
 -q, --quiet           one line per file
 ```
@@ -117,6 +118,24 @@ wafer), both are shown and a difference is marked. The health line comes from th
 always agree. An input that holds several files joined end to end gets one summary for each file.
 
 The exit code is the repair's: 0 clean, 1 repairable, 2 not readable. `--json` prints one object per input.
+
+The summary also lists what most files hold but this one does not, even when the file is valid: no hard or soft bin
+summary (HBR, SBR), no test summary (TSR), no site description (SDR), no wafer configuration (WCR) on a wafer file, an
+empty lot ID or part type, wafers with no wafer ID, and parts on a wafer with no X and Y position. The specification
+requires none of these, so they do not change the health or the exit code.
+
+HBR, SBR and TSR can be added with `stdf-tools repair --add-summaries`. They are counted from the file's own records:
+
+- **HBR and SBR:** one all-sites record (head 255) for each bin the PRRs use, with its number of parts. The pass/fail
+  flag is P when every part in the bin passed, F when every part failed, and blank (unknown) when the bin holds both. Bin
+  names are left empty.
+- **TSR:** one all-sites record for each test, named from its first test text, with the number of executions, failures
+  and alarms. For a parametric test, the lowest and highest result and their sums come from the valid results. Test time
+  is marked not stated.
+
+A record type the file already has, even for only some bins or tests, is left as it is. The other items cannot be added,
+because the file holds no data to fill them in. On the web page, Inspect shows the same list with a button that adds
+what it can, and the Repair tab has the option.
 
 ## Exporting tables
 

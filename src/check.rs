@@ -214,15 +214,18 @@ pub struct Options {
     pub to: Option<crate::Format>,
     /// Leave clean, well-paired parts in the input instead of holding their records. On unless a test turns it off.
     pub fold_runs: bool,
+    /// Add the HBRs, SBRs and TSRs the file has none of, counted from its parts and results. The spec does not require
+    /// them, so this is off unless asked for.
+    pub add_summaries: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { synthesise: true, drop_unknown: false, drop_unclosed_parts: false, audit_time: None, tool_name: format!("stdf-tools {}", env!("CARGO_PKG_VERSION")), to: None, fold_runs: true }
+        Options { synthesise: true, drop_unknown: false, drop_unclosed_parts: false, audit_time: None, tool_name: format!("stdf-tools {}", env!("CARGO_PKG_VERSION")), to: None, fold_runs: true, add_summaries: false }
     }
 }
 
-fn new_rec(name: &str) -> Rec {
+pub(crate) fn new_rec(name: &str) -> Rec {
     Rec::blank(by_name(name).expect("record in table"))
 }
 
@@ -657,7 +660,9 @@ fn closing_wrr(head: u64, grp: u64, parts: u64, rep: &mut Report, why: &str) -> 
 }
 
 /// Run every check and repair. Returns the records to write.
-pub fn repair(recs: Vec<Rec>, order: Order, opts: &Options, rep: &mut Report) -> Vec<Rec> {
+/// `data` is the input the records were read from: a stretch of clean parts is read from it again when the summary
+/// records are counted.
+pub fn repair(recs: Vec<Rec>, data: &[u8], order: Order, opts: &Options, rep: &mut Report) -> Vec<Rec> {
     // Only this file's own issues count towards its audit trail record (several files may share one report).
     let first_issue = rep.issues.len();
     let mut recs = recs;
@@ -666,6 +671,9 @@ pub fn repair(recs: Vec<Rec>, order: Order, opts: &Options, rep: &mut Report) ->
         check_values(r, rep);
     }
     let mut recs = repair_sequence(recs, order, opts, rep);
+    if opts.add_summaries {
+        crate::usual::add_missing(&mut recs, data, order, rep);
+    }
     // Audit trail: the spec's own record for "any operation that alters the contents of the file" (V4 p.17).
     let changed = rep.issues[first_issue..].iter().any(|i| i.action.changes_file());
     if changed {

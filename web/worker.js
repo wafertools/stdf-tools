@@ -47,7 +47,7 @@ self.onmessage = async (e) => {
       const src = loaded.get(m.id);
       results.get(m.id)?.free();
       dropExport(m.id);
-      const r = repair(src.name, src.bytes, m.opts.format, m.opts.to, m.opts.synthesise, m.opts.dropUnknown, m.opts.dropUnclosed, m.opts.addAtr, Math.floor(Date.now() / 1000));
+      const r = repair(src.name, src.bytes, m.opts.format, m.opts.to, m.opts.synthesise, m.opts.dropUnknown, m.opts.dropUnclosed, !!m.opts.addSummaries, m.opts.addAtr, Math.floor(Date.now() / 1000));
       results.set(m.id, r);
       self.postMessage({ ...summary(m.id, r, { seconds: (performance.now() - t0) / 1000 }), req: m.req });
     } else if (m.type === 'records') {
@@ -71,7 +71,7 @@ self.onmessage = async (e) => {
       const r = results.get(m.id);
       dropExport(m.id);
       const t0 = performance.now();
-      r.apply_edits(m.piece, m.edits, m.opts.synthesise, m.opts.dropUnknown, m.opts.dropUnclosed, m.opts.addAtr, Math.floor(Date.now() / 1000));
+      r.apply_edits(m.piece, m.edits, m.opts.synthesise, m.opts.dropUnknown, m.opts.dropUnclosed, !!m.opts.addSummaries, m.opts.addAtr, Math.floor(Date.now() / 1000));
       self.postMessage({ ...summary(m.id, r, { seconds: (performance.now() - t0) / 1000 }), req: m.req });
     } else if (m.type === 'revert') {
       const r = results.get(m.id);

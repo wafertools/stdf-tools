@@ -321,6 +321,27 @@ test('the colour theme is chosen, kept across a reload and applied before the pa
   assert.deepEqual(problems, []);
 });
 
+test('a valid file lists the usual records it lacks, and they can be added', async () => {
+  const { page, problems } = await fresh();
+  await page.setInputFiles('#pick', join(inputs, 'drop_HBR.stdf'));
+  await page.getByRole('heading', { name: 'Usually present, missing here' }).waitFor();
+  assert.equal(await page.locator('.health .badge, #detail .badge').first().innerText(), 'Clean');
+  const items = await page.locator('ul.usual li').allInnerTexts();
+  assert.ok(items.some((t) => t.includes('(HBR)') && t.includes('Can be added.')), items.join('|'));
+  assert.ok(items.some((t) => t.includes('(SDR)') && !t.includes('Can be added.')), items.join('|'));
+  await page.getByRole('button', { name: 'Add the HBR and TSR' }).click();
+  await page.locator('#detail h3', { hasText: 'Result' }).waitFor();
+  assert.equal(await page.getByLabel(/Add summary records/).isChecked(), true);
+  assert.equal(await page.locator('#detail .badge', { hasText: 'Records added' }).count(), 1);
+  assert.ok((await page.locator('.notice.added').innerText()).includes('1 HBR and 1 TSR'));
+  assert.equal(await page.getByRole('button', { name: /^Repair/ }).count(), 0, 'no repair button while the result matches the options');
+  const rows = await page.locator('table.issues tbody tr').allInnerTexts();
+  assert.ok(rows.some((t) => t.includes('added at your request: 1 HBR')), rows.join('|'));
+  assert.ok(rows.some((t) => t.includes('added at your request: 1 TSR')), rows.join('|'));
+  await page.close();
+  assert.deepEqual(problems, []);
+});
+
 test('a changed option marks the result out of date', async () => {
   const { page, problems } = await fresh();
   await page.setInputFiles('#pick', join(inputs, 'drop_PCR.stdf'));
@@ -332,8 +353,8 @@ test('a changed option marks the result out of date', async () => {
   await page.getByLabel('Remove records with unknown types').check();
   await page.locator('.stale').waitFor({ state: 'visible' });
   await page.getByRole('button', { name: 'Repair again' }).click();
-  await page.locator('#detail h3', { hasText: 'Result' }).waitFor();
-  assert.equal(await page.locator('.stale').isHidden(), true);
+  // The Result heading is already on the page from the first repair, so wait for the note itself.
+  await page.locator('.stale').waitFor({ state: 'hidden', timeout: 10000 });
   await page.close();
   assert.deepEqual(problems, []);
 });

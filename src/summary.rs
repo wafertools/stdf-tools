@@ -54,6 +54,16 @@ pub struct BinRow {
     pub pass_fail: String,
 }
 
+/// Something a file usually holds but does not. The file is valid without it; readers may miss it.
+#[derive(Clone, Debug, Default)]
+pub struct Usual {
+    /// The record it is about.
+    pub record: String,
+    pub note: String,
+    /// `repair --add-summaries` can add it, counted from the file's own records.
+    pub can_add: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct FileSummary {
     pub lot: String,
@@ -91,6 +101,11 @@ pub struct FileSummary {
     pub has_far: bool,
     pub has_mir: bool,
     pub has_mrr: bool,
+    /// Parts inside a wafer, and how many of them have no X or Y position.
+    pub wafer_parts: u64,
+    pub wafer_parts_no_xy: u64,
+    /// Records and values a file usually holds but this one does not.
+    pub usual_missing: Vec<Usual>,
 }
 
 impl FileSummary {
@@ -224,6 +239,11 @@ impl Walk {
                 }
                 match self.open.get(&site.0) {
                     Some(&i) => {
+                        // X_COORD and Y_COORD hold -32768 when the position is not known (STDF V4 p.41).
+                        self.f.wafer_parts += 1;
+                        if [r.i("X_COORD"), r.i("Y_COORD")].iter().any(|v| v.map(|v| v == -32768).unwrap_or(true)) {
+                            self.f.wafer_parts_no_xy += 1;
+                        }
                         let w = &mut self.f.wafers[i];
                         w.parts += 1;
                         if undecided {
@@ -309,6 +329,7 @@ impl Walk {
         };
         self.f.hard_bins = rows(&self.hbin, &self.hbr);
         self.f.soft_bins = rows(&self.sbin, &self.sbr);
+        self.f.usual_missing = usual_missing(&self.f, !self.sbin.is_empty());
         match (self.pcr_all, self.pcr_sum.2) {
             (Some((p, g)), _) => {
                 self.f.stated_parts = Some(p);
@@ -322,6 +343,42 @@ impl Walk {
         }
         self.f
     }
+}
+
+/// Records and values most files hold, which this one lacks. None of them is required by the spec.
+fn usual_missing(f: &FileSummary, soft_bins: bool) -> Vec<Usual> {
+    let has = |n: &str| f.counts.contains_key(n);
+    let mut out = Vec::new();
+    let mut add = |record: &str, note: String, can_add: bool| out.push(Usual { record: record.into(), note, can_add });
+    if f.parts > 0 && !has("HBR") {
+        add("HBR", "No hard bin summary (HBR). The bin counts here are counted from the parts, and the file does not say which hard bins pass.".into(), true);
+    }
+    if soft_bins && !has("SBR") {
+        add("SBR", "No soft bin summary (SBR). The bin counts here are counted from the parts, and the file does not say which soft bins pass.".into(), true);
+    }
+    if f.tests > 0 && !has("TSR") {
+        add("TSR", "No test summary (TSR). Test names, counts and statistics can only be read from the results of each part.".into(), true);
+    }
+    if f.parts > 0 && !has("SDR") {
+        add("SDR", "No site description (SDR). The file does not say which handler, probe card or load board was used.".into(), false);
+    }
+    if !f.wafers.is_empty() && !has("WCR") {
+        add("WCR", "No wafer configuration (WCR). Wafer size, die size and the direction of X and Y are not stated.".into(), false);
+    }
+    if f.has_mir && f.lot.is_empty() {
+        add("MIR", "The lot ID (LOT_ID) is empty.".into(), false);
+    }
+    if f.has_mir && f.part_type.is_empty() {
+        add("MIR", "The part type (PART_TYP) is empty.".into(), false);
+    }
+    let no_id = f.wafers.iter().filter(|w| w.wafer.is_empty()).count();
+    if no_id > 0 {
+        add("WIR", format!("{} of {} wafers have no wafer ID (WAFER_ID).", grouped(no_id as u64), grouped(f.wafers.len() as u64)), false);
+    }
+    if f.wafer_parts_no_xy > 0 {
+        add("PRR", format!("{} of {} parts on wafers have no X and Y position, so they cannot be placed on a wafer map.", grouped(f.wafer_parts_no_xy), grouped(f.wafer_parts)), false);
+    }
+    out
 }
 
 /// One record at a time, including the ones a stretch of the input stands for.
@@ -479,6 +536,25 @@ fn file_text(o: &mut String, f: &FileSummary, format: Format) {
     }
     bins(o, "hard bins", &f.hard_bins);
     bins(o, "soft bins", &f.soft_bins);
+    if !f.usual_missing.is_empty() {
+        let _ = writeln!(o, "  usually present, missing here (the file is valid without them)");
+        for u in &f.usual_missing {
+            let _ = writeln!(o, "    {}{}", u.note, if u.can_add { " Can be added." } else { "" });
+        }
+        let can: Vec<&str> = f.usual_missing.iter().filter(|u| u.can_add).map(|u| u.record.as_str()).collect();
+        if !can.is_empty() {
+            let _ = writeln!(o, "    stdf-tools repair --add-summaries adds the {}, counted from the file's own records.", list(&can));
+        }
+    }
+}
+
+/// "A", "A and B", "A, B and C".
+fn list(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [a] => a.to_string(),
+        _ => format!("{} and {}", items[..items.len() - 1].join(", "), items[items.len() - 1]),
+    }
 }
 
 impl Summary {
@@ -559,6 +635,13 @@ impl Summary {
                     }
                     let _ = write!(o, "{{\"number\":{},\"parts\":{},\"name\":{},\"pass_fail\":{}}}", b.number, b.parts, jstr(&b.name), jstr(&b.pass_fail));
                 }
+            }
+            o.push_str("],\"usual_missing\":[");
+            for (k, u) in f.usual_missing.iter().enumerate() {
+                if k > 0 {
+                    o.push(',');
+                }
+                let _ = write!(o, "{{\"record\":{},\"note\":{},\"can_add\":{}}}", jstr(&u.record), jstr(&u.note), u.can_add);
             }
             o.push_str("]}");
         }
