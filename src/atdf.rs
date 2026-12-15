@@ -1,0 +1,1447 @@
+//! ATDF (ASCII Test Data Format): reading it into the same record model as STDF, and writing that model back out.
+//!
+//! Written from `specs/ATDF-spec.pdf` (V5.00.00). ATDF field order differs from STDF, several STDF fields are folded into
+//! letter flags, and times are text, so each record carries its own field table. Reading an ATDF file into the STDF
+//! model is also the ATDF to STDF conversion; writing the model is STDF to ATDF.
+//!
+//! Page references ("ATDF p.2-6") are the spec's own page numbers.
+
+use crate::layout::{by_name, Ty};
+use crate::record::{Order, Rec, Val};
+use crate::report::{Action, Report, Severity};
+
+/// How an ATDF field's text maps to the STDF value.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum K {
+    Int,
+    Float,
+    Time,
+    Text,
+    /// Truncated to its first character on conversion to STDF.
+    Chr,
+    Hex,
+    IntList,
+    /// Head or site number: empty means "all sites" (255) in records that summarise.
+    All,
+}
+
+struct AF {
+    atdf: &'static str,
+    stdf: &'static str,
+    kind: K,
+    req: bool,
+}
+
+const fn af(atdf: &'static str, stdf: &'static str, kind: K, req: bool) -> AF {
+    AF { atdf, stdf, kind, req }
+}
+
+use K::*;
+
+/// Records that map field for field. PRR, PTR, MPR, FTR, PLR, GDR, FAR and TSR's flags are handled in code.
+static SIMPLE: &[(&str, &str, &[AF])] = &[
+    ("ATR", "ATDF p.2-5", &[af("Modification Timestamp", "MOD_TIM", Time, false), af("Command Line", "CMD_LINE", Text, false)]),
+    (
+        "MIR",
+        "ATDF p.2-6 to 2-9",
+        &[
+            af("Lot ID", "LOT_ID", Text, true),
+            af("Part Type", "PART_TYP", Text, true),
+            af("Job Name", "JOB_NAM", Text, true),
+            af("Node ID", "NODE_NAM", Text, true),
+            af("Tester Type", "TSTR_TYP", Text, true),
+            af("Setup Time", "SETUP_T", Time, true),
+            af("Start Time", "START_T", Time, true),
+            af("Operator Name", "OPER_NAM", Text, true),
+            af("Test Mode", "MODE_COD", Chr, true),
+            af("Station Number", "STAT_NUM", Int, true),
+            af("Sublot ID", "SBLOT_ID", Text, false),
+            af("Test Code", "TEST_COD", Text, false),
+            af("Retest Code", "RTST_COD", Chr, false),
+            af("Job Rev", "JOB_REV", Text, false),
+            af("Executive Type", "EXEC_TYP", Text, false),
+            af("Exec Version", "EXEC_VER", Text, false),
+            af("Protect Code", "PROT_COD", Chr, false),
+            af("Command Mode", "CMOD_COD", Chr, false),
+            af("Burn-in Time", "BURN_TIM", Int, false),
+            af("Test Temp", "TST_TEMP", Text, false),
+            af("User Text", "USER_TXT", Text, false),
+            af("Auxiliary File", "AUX_FILE", Text, false),
+            af("Package Type", "PKG_TYP", Text, false),
+            af("Family ID", "FAMLY_ID", Text, false),
+            af("Date Code", "DATE_COD", Text, false),
+            af("Facility ID", "FACIL_ID", Text, false),
+            af("Floor ID", "FLOOR_ID", Text, false),
+            af("Process ID", "PROC_ID", Text, false),
+            af("Operation Freq", "OPER_FRQ", Text, false),
+            af("Spec Name", "SPEC_NAM", Text, false),
+            af("Spec Version", "SPEC_VER", Text, false),
+            af("Flow ID", "FLOW_ID", Text, false),
+            af("Setup ID", "SETUP_ID", Text, false),
+            af("Design Rev", "DSGN_REV", Text, false),
+            af("Eng. Lot ID", "ENG_ID", Text, false),
+            af("ROM Code ID", "ROM_COD", Text, false),
+            af("Serial number", "SERL_NUM", Text, false),
+            af("Super Name", "SUPR_NAM", Text, false),
+        ],
+    ),
+    (
+        "MRR",
+        "ATDF p.2-10",
+        &[
+            af("Finish Time", "FINISH_T", Time, true),
+            af("Disposition", "DISP_COD", Chr, false),
+            af("User Descrip", "USR_DESC", Text, false),
+            af("Exec Descrip", "EXC_DESC", Text, false),
+        ],
+    ),
+    (
+        "PCR",
+        "ATDF p.2-11",
+        &[
+            af("Head Number", "HEAD_NUM", All, false),
+            af("Site Number", "SITE_NUM", All, false),
+            af("Part Count", "PART_CNT", Int, true),
+            af("Retest Count", "RTST_CNT", Int, false),
+            af("Abort Count", "ABRT_CNT", Int, false),
+            af("Good Count", "GOOD_CNT", Int, false),
+            af("Funct. Count", "FUNC_CNT", Int, false),
+        ],
+    ),
+    (
+        "HBR",
+        "ATDF p.2-12",
+        &[
+            af("Head Number", "HEAD_NUM", All, false),
+            af("Site Number", "SITE_NUM", All, false),
+            af("Bin Number", "HBIN_NUM", Int, true),
+            af("Bin Count", "HBIN_CNT", Int, true),
+            af("Pass or Fail", "HBIN_PF", Chr, false),
+            af("Bin Name", "HBIN_NAM", Text, false),
+        ],
+    ),
+    (
+        "SBR",
+        "ATDF p.2-14",
+        &[
+            af("Head Number", "HEAD_NUM", All, false),
+            af("Site Number", "SITE_NUM", All, false),
+            af("Bin Number", "SBIN_NUM", Int, true),
+            af("Bin Count", "SBIN_CNT", Int, true),
+            af("Pass or Fail", "SBIN_PF", Chr, false),
+            af("Bin Name", "SBIN_NAM", Text, false),
+        ],
+    ),
+    (
+        "PMR",
+        "ATDF p.2-15",
+        &[
+            af("PMR Index", "PMR_INDX", Int, true),
+            af("Channel Type", "CHAN_TYP", Int, false),
+            af("Channel Name", "CHAN_NAM", Text, false),
+            af("Pin Name", "PHY_NAM", Text, false),
+            af("Logical Name", "LOG_NAM", Text, false),
+            af("Head Number", "HEAD_NUM", Int, false),
+            af("Site Number", "SITE_NUM", Int, false),
+        ],
+    ),
+    (
+        "PGR",
+        "ATDF p.2-17",
+        &[af("Group Index", "GRP_INDX", Int, true), af("Group Name", "GRP_NAM", Text, false), af("Index Array", "PMR_INDX", IntList, false)],
+    ),
+    ("RDR", "ATDF p.2-21", &[af("Retest bins", "RTST_BIN", IntList, false)]),
+    (
+        "SDR",
+        "ATDF p.2-22",
+        &[
+            af("Head Number", "HEAD_NUM", Int, true),
+            af("Site Group", "SITE_GRP", Int, true),
+            af("Site Array", "SITE_NUM", IntList, true),
+            af("Handler Type", "HAND_TYP", Text, false),
+            af("Handler ID", "HAND_ID", Text, false),
+            af("Card Type", "CARD_TYP", Text, false),
+            af("Card ID", "CARD_ID", Text, false),
+            af("Load Type", "LOAD_TYP", Text, false),
+            af("Load ID", "LOAD_ID", Text, false),
+            af("DIB Type", "DIB_TYP", Text, false),
+            af("DIB ID", "DIB_ID", Text, false),
+            af("Cable Type", "CABL_TYP", Text, false),
+            af("Cable ID", "CABL_ID", Text, false),
+            af("Contactor Type", "CONT_TYP", Text, false),
+            af("Contactor ID", "CONT_ID", Text, false),
+            af("Laser Type", "LASR_TYP", Text, false),
+            af("Laser ID", "LASR_ID", Text, false),
+            af("Extra Type", "EXTR_TYP", Text, false),
+            af("Extra ID", "EXTR_ID", Text, false),
+        ],
+    ),
+    (
+        "WIR",
+        "ATDF p.2-24",
+        &[
+            af("Head Number", "HEAD_NUM", Int, true),
+            af("Start Time", "START_T", Time, true),
+            af("Site Group", "SITE_GRP", Int, false),
+            af("Wafer ID", "WAFER_ID", Text, false),
+        ],
+    ),
+    (
+        "WRR",
+        "ATDF p.2-25 to 2-26",
+        &[
+            af("Head Number", "HEAD_NUM", Int, true),
+            af("Finish Time", "FINISH_T", Time, true),
+            af("Part Count", "PART_CNT", Int, true),
+            af("Wafer ID", "WAFER_ID", Text, false),
+            af("Site Group", "SITE_GRP", Int, false),
+            af("Retest Count", "RTST_CNT", Int, false),
+            af("Abort Count", "ABRT_CNT", Int, false),
+            af("Good Count", "GOOD_CNT", Int, false),
+            af("Funct. Count", "FUNC_CNT", Int, false),
+            af("Fab Wafer ID", "FABWF_ID", Text, false),
+            af("Frame ID", "FRAME_ID", Text, false),
+            af("Mask ID", "MASK_ID", Text, false),
+            af("User Descrip", "USR_DESC", Text, false),
+            af("Exec Descrip", "EXC_DESC", Text, false),
+        ],
+    ),
+    (
+        "WCR",
+        "ATDF p.2-27 to 2-28",
+        &[
+            af("Wafer Flat", "WF_FLAT", Chr, false),
+            af("Positive X", "POS_X", Chr, false),
+            af("Positive Y", "POS_Y", Chr, false),
+            af("Wafer Size", "WAFR_SIZ", Float, false),
+            af("Die Height", "DIE_HT", Float, false),
+            af("Die Width", "DIE_WID", Float, false),
+            af("Wafer Units", "WF_UNITS", Int, false),
+            af("Center X", "CENTER_X", Int, false),
+            af("Center Y", "CENTER_Y", Int, false),
+        ],
+    ),
+    ("PIR", "ATDF p.2-29", &[af("Head Number", "HEAD_NUM", Int, true), af("Site Number", "SITE_NUM", Int, true)]),
+    ("BPS", "ATDF p.2-48", &[af("Sequencer Name", "SEQ_NAME", Text, false)]),
+    ("EPS", "ATDF p.2-49", &[]),
+    ("DTR", "ATDF p.2-52", &[af("Text Data", "TEXT_DAT", Text, true)]),
+];
+
+/// Page references for the records handled in code.
+fn spec_of(name: &str) -> &'static str {
+    match name {
+        "FAR" => "ATDF p.2-4",
+        "PRR" => "ATDF p.2-30 to 2-31",
+        "TSR" => "ATDF p.2-32 to 2-33",
+        "PTR" => "ATDF p.2-34 to 2-37",
+        "MPR" => "ATDF p.2-38 to 2-41",
+        "FTR" => "ATDF p.2-42 to 2-47",
+        "PLR" => "ATDF p.2-18 to 2-20",
+        "GDR" => "ATDF p.2-50 to 2-51",
+        n => SIMPLE.iter().find(|s| s.0 == n).map(|s| s.1).unwrap_or("ATDF p.1-4"),
+    }
+}
+
+pub struct Parsed {
+    pub recs: Vec<Rec>,
+    pub order: Order,
+}
+
+// ---- dates -------------------------------------------------------------------------------------------------------------
+
+const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// `hh:mm:ss DD-MMM-YYYY` to seconds since 1 January 1970. The STDF time is "in the local time zone", so no zone is applied.
+fn parse_time(s: &str) -> Option<u32> {
+    let (t, d) = s.trim().split_once(' ')?;
+    let mut tp = t.split(':');
+    let (h, mi, se) = (tp.next()?.parse::<i64>().ok()?, tp.next()?.parse::<i64>().ok()?, tp.next()?.parse::<i64>().ok()?);
+    if tp.next().is_some() || !(0..24).contains(&h) || !(0..60).contains(&mi) || !(0..60).contains(&se) {
+        return None;
+    }
+    let mut dp = d.trim().split('-');
+    let day = dp.next()?.parse::<i64>().ok()?;
+    let mname = dp.next()?;
+    let mon = MONTHS.iter().position(|m| m.eq_ignore_ascii_case(mname))? as i64 + 1;
+    let year = dp.next()?.parse::<i64>().ok()?;
+    if dp.next().is_some() || !(1..=31).contains(&day) || year < 1970 {
+        return None;
+    }
+    let secs = days_from_civil(year, mon, day) * 86400 + h * 3600 + mi * 60 + se;
+    u32::try_from(secs).ok()
+}
+
+fn format_time(t: u32) -> String {
+    let days = (t / 86400) as i64;
+    let rem = t % 86400;
+    let (y, m, d) = civil_from_days(days);
+    format!("{}:{:02}:{:02} {}-{}-{}", rem / 3600, rem % 3600 / 60, rem % 60, d, MONTHS[(m - 1) as usize], y)
+}
+
+// ---- reading -----------------------------------------------------------------------------------------------------------
+
+fn latin1(d: &[u8]) -> String {
+    d.iter().map(|&b| b as char).collect()
+}
+
+/// Logical records: a line that starts with a space continues the previous one (ATDF p.1-5). Returns (line number, text).
+fn logical_records(text: &str) -> Vec<(u64, String)> {
+    let mut out: Vec<(u64, String)> = Vec::new();
+    // A record ends at CR, LF or CRLF (ATDF p.1-4).
+    let norm = text.replace("\r\n", "\n").replace('\r', "\n");
+    for (i, line) in norm.split('\n').enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with(' ') && !out.is_empty() {
+            out.last_mut().unwrap().1.push_str(&line[1..]);
+        } else {
+            out.push((i as u64 + 1, line.to_string()));
+        }
+    }
+    out
+}
+
+fn width_ok(ty: Ty, v: i128) -> bool {
+    match ty {
+        Ty::U1 | Ty::B1 => (0..=255).contains(&v),
+        Ty::U2 => (0..=65535).contains(&v),
+        Ty::U4 => (0..=u32::MAX as i128).contains(&v),
+        Ty::I1 => (-128..=127).contains(&v),
+        Ty::I2 => (-32768..=32767).contains(&v),
+        Ty::I4 => (i32::MIN as i128..=i32::MAX as i128).contains(&v),
+        _ => true,
+    }
+}
+
+fn num_val(ty: Ty, v: i128) -> Val {
+    match ty {
+        Ty::I1 | Ty::I2 | Ty::I4 => Val::I(v as i64),
+        Ty::B1 => Val::B(vec![v as u8]),
+        _ => Val::U(v as u64),
+    }
+}
+
+struct Ctx<'a> {
+    rep: &'a mut Report,
+    line: u64,
+    rec: &'static str,
+    spec: &'static str,
+    changed: bool,
+}
+
+impl Ctx<'_> {
+    fn err(&mut self, sev: Severity, field: &str, problem: String, act: Action, detail: Option<String>) {
+        self.rep.add(sev, Some(self.line), self.rec, Some(field), self.spec, problem, act, detail);
+        if act.changes_file() {
+            self.changed = true;
+        }
+    }
+}
+
+/// Convert one field's text and store it. Empty text leaves the field unset (optional) or reports it (required).
+fn put(rec: &mut Rec, cx: &mut Ctx, a: &AF, raw: &str) {
+    let Some(idx) = rec.idx(a.stdf) else { return };
+    let ty = rec.fields[idx].ty;
+    let arr = rec.fields[idx].array.map(|(e, _)| e);
+    let text = raw;
+    if text.trim().is_empty() {
+        match a.kind {
+            All => rec.vals[idx] = Some(Val::U(255)),
+            // An empty string is a valid STDF Cn value and a space is the spec's "unknown" for a C1 (STDF V4 p.11).
+            Text if a.req => rec.vals[idx] = Some(Val::C(Vec::new())),
+            Chr if a.req => rec.vals[idx] = Some(Val::C(vec![b' '])),
+            IntList if a.req => {
+                rec.vals[idx] = Some(Val::Arr(Vec::new()));
+                if let Some((_, c)) = rec.fields[idx].array {
+                    rec.set(c, Val::U(0));
+                }
+                cx.err(Severity::Warning, a.atdf, "required list is empty".into(), Action::Kept, Some("kept as an empty list".into()));
+            }
+            _ if a.req => cx.err(Severity::Error, a.atdf, "required field is empty".into(), Action::Placeholder, Some("the STDF placeholder for a missing required value is written".into())),
+            _ => {}
+        }
+        return;
+    }
+    match a.kind {
+        Int | All => {
+            let t = text.trim();
+            match t.parse::<i128>() {
+                Ok(v) if width_ok(ty, v) => rec.vals[idx] = Some(num_val(ty, v)),
+                Ok(v) => cx.err(Severity::Error, a.atdf, format!("{v} does not fit the STDF field {}", a.stdf), Action::Dropped, Some("treated as missing".into())),
+                Err(_) => cx.err(Severity::Error, a.atdf, format!("{t:?} is not an integer"), Action::Dropped, Some("treated as missing".into())),
+            }
+            if t != text {
+                cx.err(Severity::Warning, a.atdf, "stray spaces around a number".into(), Action::Corrected, None);
+            }
+        }
+        Float => match text.trim().parse::<f64>() {
+            Ok(v) if v.is_finite() => rec.vals[idx] = Some(Val::R(v)),
+            _ => cx.err(Severity::Error, a.atdf, format!("{:?} is not a decimal or floating point number", text.trim()), Action::Dropped, Some("treated as missing".into())),
+        },
+        Time => match parse_time(text) {
+            Some(t) => rec.vals[idx] = Some(Val::U(t as u64)),
+            None => cx.err(Severity::Error, a.atdf, format!("{:?} is not hh:mm:ss DD-MMM-YYYY", text.trim()), Action::Dropped, Some("treated as missing (STDF time 0)".into())),
+        },
+        Text | Chr => {
+            // Trailing spaces are deleted and long text is cut on conversion (ATDF p.1-5, p.1-8).
+            let mut b: Vec<u8> = text.chars().map(|c| c as u32 as u8).collect();
+            while b.last() == Some(&b' ') {
+                b.pop();
+            }
+            let limit = if a.kind == Chr || ty == Ty::C1 { 1 } else if ty == Ty::Sn { 65535 } else { 255 };
+            if b.len() > limit {
+                cx.err(Severity::Warning, a.atdf, format!("{} characters; the STDF field holds {limit}", b.len()), Action::Truncated, None);
+                b.truncate(limit);
+            }
+            if b.is_empty() {
+                return;
+            }
+            rec.vals[idx] = Some(Val::C(b));
+        }
+        Hex => {
+            let t = text.trim().trim_start_matches(['X', 'x']);
+            if t.len() % 2 != 0 || !t.chars().all(|c| c.is_ascii_hexdigit()) {
+                cx.err(Severity::Error, a.atdf, format!("{:?} is not hexadecimal bytes", text.trim()), Action::Dropped, Some("treated as missing".into()));
+                return;
+            }
+            let bytes: Vec<u8> = (0..t.len() / 2).map(|i| u8::from_str_radix(&t[2 * i..2 * i + 2], 16).unwrap()).collect();
+            rec.vals[idx] = Some(Val::B(bytes));
+        }
+        IntList => {
+            let mut v = Vec::new();
+            for part in text.split(',') {
+                match part.trim().parse::<i128>() {
+                    Ok(x) if arr.map(|e| width_ok(e, x)).unwrap_or(true) => v.push(num_val(arr.unwrap_or(Ty::U2), x)),
+                    _ => cx.err(Severity::Error, a.atdf, format!("{:?} in the list is not a valid integer", part.trim()), Action::Dropped, Some("element dropped".into())),
+                }
+            }
+            rec.vals[idx] = Some(Val::Arr(v));
+            // The count field follows from the array.
+            if let Some((_, c)) = rec.fields[idx].array {
+                let n = if let Some(Val::Arr(a)) = &rec.vals[idx] { a.len() } else { 0 };
+                rec.set(c, Val::U(n as u64));
+            }
+        }
+    }
+}
+
+fn split_fields<'a>(rest: &'a str, sep: char) -> Vec<&'a str> {
+    if rest.is_empty() {
+        Vec::new()
+    } else {
+        rest.split(sep).collect()
+    }
+}
+
+pub fn parse(data: &[u8], rep: &mut Report) -> Result<Parsed, String> {
+    if data.is_empty() {
+        return Err("the file is empty".into());
+    }
+    if data.iter().any(|&b| b >= 0x80) {
+        rep.add(Severity::Warning, None, "-", None, "ATDF p.1-8", "the file has bytes above 127; ATDF is normally 7-bit ASCII", Action::Kept, None);
+    }
+    let text = latin1(data);
+    let lines = logical_records(&text);
+    if lines.is_empty() {
+        return Err("the file has no records".into());
+    }
+    // The sixth character of the file is the separator (ATDF p.1-4, p.2-4).
+    let mut sep = '|';
+    if let Some(c) = text.chars().nth(5) {
+        if text.starts_with("FAR:") && !c.is_ascii_alphanumeric() && c != ' ' && c != '\n' && c != '\r' {
+            sep = c;
+        }
+    }
+    if sep != '|' {
+        rep.add(Severity::Info, Some(1), "FAR", None, "ATDF p.1-4", format!("the file uses {sep:?} as field separator"), Action::Kept, None);
+    }
+    let mut recs: Vec<Rec> = Vec::new();
+    let mut scaled = true;
+    for (line, l) in &lines {
+        let Some((name, rest)) = l.split_once(':') else {
+            rep.add(Severity::Error, Some(*line), "-", None, "ATDF p.1-4", "line has no record header (NAME:)", Action::Dropped, None);
+            continue;
+        };
+        let name = name.trim_end();
+        let Some(def) = by_name(name).filter(|d| d.since == crate::layout::Since::V4 && d.fields.is_some()) else {
+            rep.add(Severity::Error, Some(*line), name, None, "ATDF p.2-2", format!("{name} is not an ATDF record type"), Action::Dropped, None);
+            continue;
+        };
+        let spec = spec_of(def.name);
+        let fields = split_fields(rest, sep);
+        let mut rec = Rec::blank(def);
+        rec.synthesised = false;
+        rec.at = *line;
+        // Start from "nothing given": required fields are filled again by `complete` if left empty.
+        for v in rec.vals.iter_mut() {
+            *v = None;
+        }
+        let mut cx = Ctx { rep, line: *line, rec: def.name, spec, changed: false };
+        match def.name {
+            "FAR" => {
+                rec = far_in(&fields, &mut cx, &mut scaled);
+                rec.at = *line;
+            }
+            "PRR" => prr_in(&mut rec, &fields, &mut cx),
+            "TSR" => tsr_in(&mut rec, &fields, &mut cx),
+            "PTR" | "MPR" => ptr_mpr_in(&mut rec, &fields, &mut cx, scaled),
+            "FTR" => ftr_in(&mut rec, &fields, &mut cx),
+            "PLR" => plr_in(&mut rec, &fields, &mut cx),
+            "GDR" => gdr_in(&mut rec, &fields, &mut cx),
+            n => {
+                let table = SIMPLE.iter().find(|s| s.0 == n).map(|s| s.2).unwrap_or(&[]);
+                if fields.len() > table.len() {
+                    cx.err(Severity::Warning, "-", format!("{} fields; the spec defines {}", fields.len(), table.len()), Action::Dropped, Some("the extra fields were removed".into()));
+                }
+                for (i, a) in table.iter().enumerate() {
+                    put(&mut rec, &mut cx, a, fields.get(i).copied().unwrap_or(""));
+                }
+            }
+        }
+        rec.repaired = cx.changed;
+        // An ATDF field left empty is an STDF field with the spec's missing encoding (ATDF p.1-6), not a defect.
+        if let Some(last) = rec.vals.iter().rposition(|v| v.is_some()) {
+            for i in 0..last {
+                if rec.vals[i].is_none() && rec.fields[i].optional() && rec.fields[i].array.is_none() {
+                    rec.vals[i] = Some(crate::record::missing_val(&rec.fields[i]));
+                }
+            }
+        }
+        recs.push(rec);
+    }
+    Ok(Parsed { recs, order: Order::Le })
+}
+
+fn far_in(f: &[&str], cx: &mut Ctx, scaled: &mut bool) -> Rec {
+    let mut far = Rec::blank(by_name("FAR").unwrap());
+    far.synthesised = false;
+    far.set("CPU_TYPE", Val::U(2));
+    far.set("STDF_VER", Val::U(4));
+    let get = |i: usize| f.get(i).map(|s| s.trim()).unwrap_or("");
+    if get(0) != "A" {
+        cx.err(Severity::Error, "Data File Type", format!("{:?} is not A", get(0)), Action::Corrected, Some("A".into()));
+    }
+    if get(1) != "4" {
+        cx.err(Severity::Warning, "STDF Version", format!("{:?} is not 4", get(1)), Action::Corrected, Some("4".into()));
+    }
+    if get(2) != "2" {
+        cx.err(Severity::Info, "ATDF Version", format!("version {:?}; this tool reads ATDF version 2", get(2)), Action::Kept, None);
+    }
+    match get(3) {
+        "" | "S" => *scaled = true,
+        "U" => *scaled = false,
+        o => cx.err(Severity::Warning, "Scaling Flag", format!("{o:?} is not S or U; scaled data assumed"), Action::Defaulted, Some("S".into())),
+    }
+    far
+}
+
+fn text_of(f: &[&str], i: usize) -> String {
+    f.get(i).copied().unwrap_or("").to_string()
+}
+
+fn set_text(rec: &mut Rec, field: &str, s: &str) {
+    let mut b: Vec<u8> = s.chars().map(|c| c as u32 as u8).collect();
+    while b.last() == Some(&b' ') {
+        b.pop();
+    }
+    b.truncate(255);
+    if !b.is_empty() {
+        rec.set(field, Val::C(b));
+    }
+}
+
+fn put_one(rec: &mut Rec, cx: &mut Ctx, atdf: &'static str, stdf: &'static str, kind: K, req: bool, raw: &str) {
+    put(rec, cx, &AF { atdf, stdf, kind, req }, raw);
+}
+
+fn prr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
+    put_one(rec, cx, "Head Number", "HEAD_NUM", Int, true, &text_of(f, 0));
+    put_one(rec, cx, "Site Number", "SITE_NUM", Int, true, &text_of(f, 1));
+    set_text(rec, "PART_ID", f.get(2).copied().unwrap_or(""));
+    put_one(rec, cx, "Num. of Tests", "NUM_TEST", Int, true, &text_of(f, 3));
+    let mut flg: u8 = 0;
+    match f.get(4).map(|s| s.trim()).unwrap_or("") {
+        "P" => {}
+        "F" => flg |= 0x08,
+        "" => flg |= 0x10,
+        o => {
+            cx.err(Severity::Error, "Pass/Fail Code", format!("{o:?} is not P or F"), Action::Defaulted, Some("no pass/fail indication (PART_FLG bit 4)".into()));
+            flg |= 0x10;
+        }
+    }
+    put_one(rec, cx, "Hardware Bin", "HARD_BIN", Int, true, &text_of(f, 5));
+    put_one(rec, cx, "Software Bin", "SOFT_BIN", Int, false, &text_of(f, 6));
+    put_one(rec, cx, "X Coordinate", "X_COORD", Int, false, &text_of(f, 7));
+    put_one(rec, cx, "Y Coordinate", "Y_COORD", Int, false, &text_of(f, 8));
+    match f.get(9).map(|s| s.trim()).unwrap_or("") {
+        "" => {}
+        "I" => flg |= 0x01,
+        "C" => flg |= 0x02,
+        o => cx.err(Severity::Error, "Retest Code", format!("{o:?} is not I or C"), Action::Dropped, None),
+    }
+    match f.get(10).map(|s| s.trim()).unwrap_or("") {
+        "" => {}
+        "Y" => flg |= 0x04,
+        o => cx.err(Severity::Error, "Abort Code", format!("{o:?} is not Y"), Action::Dropped, None),
+    }
+    rec.set("PART_FLG", Val::B(vec![flg]));
+    put_one(rec, cx, "Test Time", "TEST_T", Int, false, &text_of(f, 11));
+    set_text(rec, "PART_TXT", f.get(12).copied().unwrap_or(""));
+    put_one(rec, cx, "Part Fix Data", "PART_FIX", Hex, false, &text_of(f, 13));
+    if f.len() > 14 {
+        cx.err(Severity::Warning, "-", format!("{} fields; the spec defines 14", f.len()), Action::Dropped, Some("the extra fields were removed".into()));
+    }
+}
+
+fn tsr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
+    put_one(rec, cx, "Head Number", "HEAD_NUM", All, false, &text_of(f, 0));
+    put_one(rec, cx, "Site Number", "SITE_NUM", All, false, &text_of(f, 1));
+    put_one(rec, cx, "Test Number", "TEST_NUM", Int, true, &text_of(f, 2));
+    set_text(rec, "TEST_NAM", f.get(3).copied().unwrap_or(""));
+    put_one(rec, cx, "Test Type", "TEST_TYP", Chr, false, &text_of(f, 4));
+    put_one(rec, cx, "Execut. Count", "EXEC_CNT", Int, false, &text_of(f, 5));
+    put_one(rec, cx, "Fail Count", "FAIL_CNT", Int, false, &text_of(f, 6));
+    put_one(rec, cx, "Alarm Count", "ALRM_CNT", Int, false, &text_of(f, 7));
+    set_text(rec, "SEQ_NAME", f.get(8).copied().unwrap_or(""));
+    set_text(rec, "TEST_LBL", f.get(9).copied().unwrap_or(""));
+    let mut opt: u8 = 0b1100_1000; // bits 3, 6, 7 are reserved and must be 1 (STDF V4 p.44)
+    for (i, (atdf, stdf, bit)) in [("Test Time", "TEST_TIM", 2u8), ("Test Min", "TEST_MIN", 0), ("Test Max", "TEST_MAX", 1), ("Test Sums", "TST_SUMS", 4), ("Test Squares", "TST_SQRS", 5)].into_iter().enumerate() {
+        let t = text_of(f, 10 + i);
+        if t.trim().is_empty() {
+            opt |= 1 << bit;
+        } else {
+            put_one(rec, cx, atdf, stdf, Float, false, &t);
+            if rec.get(stdf).is_none() {
+                opt |= 1 << bit;
+            }
+        }
+    }
+    rec.set("OPT_FLAG", Val::B(vec![opt]));
+    // Fields that are set to "missing" must still hold a value in front of the flag byte's followers.
+    for (stdf, bit) in [("TEST_TIM", 2u8), ("TEST_MIN", 0), ("TEST_MAX", 1), ("TST_SUMS", 4), ("TST_SQRS", 5)] {
+        if opt & (1 << bit) != 0 && rec.get(stdf).is_none() {
+            rec.set(stdf, Val::R(0.0));
+        }
+    }
+    if f.len() > 15 {
+        cx.err(Severity::Warning, "-", format!("{} fields; the spec defines 15", f.len()), Action::Dropped, Some("the extra fields were removed".into()));
+    }
+}
+
+/// PTR and MPR share their pass/fail, alarm and limit-compare fields.
+fn flags_in(rec: &mut Rec, cx: &mut Ctx, pf: &str, alarm: &str, cmp: &str, allow_alt: bool) {
+    let (mut tf, mut pm): (u8, u8) = (0, 0);
+    match pf.trim() {
+        "P" => {}
+        "F" => tf |= 0x80,
+        "A" if allow_alt => pm |= 0x20,
+        "" => tf |= 0x40,
+        o => {
+            cx.err(Severity::Error, "Pass/Fail Flag", format!("{o:?} is not A, F or P"), Action::Defaulted, Some("no pass/fail indication (TEST_FLG bit 6)".into()));
+            tf |= 0x40;
+        }
+    }
+    for c in alarm.trim().chars() {
+        match c {
+            'A' => tf |= 0x01,
+            'U' => tf |= 0x04,
+            'T' => tf |= 0x08,
+            'N' => tf |= 0x10,
+            'X' => tf |= 0x20,
+            'S' => pm |= 0x01,
+            'D' => pm |= 0x02,
+            'O' => pm |= 0x04,
+            'H' => pm |= 0x08,
+            'L' => pm |= 0x10,
+            o => cx.err(Severity::Error, "Alarm Flags", format!("{o:?} is not an alarm flag"), Action::Dropped, None),
+        }
+    }
+    for c in cmp.trim().chars() {
+        match c {
+            'L' => pm |= 0x40,
+            'H' => pm |= 0x80,
+            o => cx.err(Severity::Error, "Limit Compare", format!("{o:?} is not L or H"), Action::Dropped, None),
+        }
+    }
+    rec.set("TEST_FLG", Val::B(vec![tf]));
+    if rec.idx("PARM_FLG").is_some() {
+        rec.set("PARM_FLG", Val::B(vec![pm]));
+    }
+}
+
+/// A units prefix and its STDF scaling code (ATDF p.3-4).
+fn unit_prefix(units: &str) -> Option<(char, i8)> {
+    let c = units.chars().next()?;
+    let code = match c {
+        'f' => 15,
+        'p' => 12,
+        'n' => 9,
+        'u' => 6,
+        'm' => 3,
+        '%' => 2,
+        'K' => -3,
+        'M' => -6,
+        'G' => -9,
+        'T' => -12,
+        _ => return None,
+    };
+    if units.len() > 1 {
+        Some((c, code))
+    } else {
+        None
+    }
+}
+
+fn ptr_mpr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx, scaled: bool) {
+    let is_ptr = rec.is("PTR");
+    // ATDF positions.
+    let (n_head, n_site) = (1, 2);
+    put_one(rec, cx, "Test Number", "TEST_NUM", Int, true, &text_of(f, 0));
+    put_one(rec, cx, "Head Number", "HEAD_NUM", Int, true, &text_of(f, n_head));
+    put_one(rec, cx, "Site Number", "SITE_NUM", Int, true, &text_of(f, n_site));
+    // PTR: result(3) pf(4) alarm(5) text(6) alarmid(7) cmp(8) units(9) lo(10) hi(11) rfmt(12) lfmt(13) hfmt(14) lospec(15) hispec(16) rscal(17) lscal(18) hscal(19)
+    // MPR: states(3) results(4) pf(5) alarm(6) text(7) alarmid(8) cmp(9) units(10) lo(11) hi(12) start(13) incr(14) uin(15) indx(16) rfmt(17) lfmt(18) hfmt(19) lospec(20) hispec(21) rscal(22) lscal(23) hscal(24)
+    let o = if is_ptr { 0 } else { 1 };
+    let g = |i: usize| text_of(f, i);
+    let result_missing;
+    if is_ptr {
+        put_one(rec, cx, "Test Result", "RESULT", Float, false, &g(3));
+        result_missing = rec.get("RESULT").is_none();
+    } else {
+        result_missing = false;
+        let states = g(3);
+        let st: Vec<u64> = states.split(',').filter(|s| !s.trim().is_empty()).flat_map(|s| s.trim().chars().collect::<Vec<_>>()).filter_map(|c| c.to_digit(16).map(|d| d as u64)).collect();
+        let rs: Vec<f64> = g(4).split(',').filter(|s| !s.trim().is_empty()).filter_map(|s| s.trim().parse::<f64>().ok()).filter(|x| x.is_finite()).collect();
+        let idx: Vec<u64> = g(16).split(',').filter_map(|s| s.trim().parse::<u64>().ok()).filter(|n| *n <= 65535).collect();
+        let icnt = idx.len().max(st.len());
+        rec.set("RTN_ICNT", Val::U(icnt as u64));
+        rec.set("RSLT_CNT", Val::U(rs.len() as u64));
+        let mut st = st;
+        st.resize(icnt, 0);
+        rec.set("RTN_STAT", Val::Arr(st.into_iter().map(Val::U).collect()));
+        rec.set("RTN_RSLT", Val::Arr(rs.into_iter().map(Val::R).collect()));
+        let mut idx = idx;
+        idx.resize(icnt, 0);
+        rec.set("RTN_INDX", Val::Arr(idx.into_iter().map(Val::U).collect()));
+    }
+    flags_in(rec, cx, &g(3 + o + 1), &g(3 + o + 2), &g(3 + o + 5), is_ptr || true);
+    set_text(rec, "TEST_TXT", &g(3 + o + 3));
+    set_text(rec, "ALARM_ID", &g(3 + o + 4));
+    let mut units = g(3 + o + 6);
+    let prefix = if scaled { None } else { unit_prefix(units.trim()) };
+    if let Some((c, _)) = prefix {
+        units = units.trim()[c.len_utf8()..].to_string();
+    }
+    set_text(rec, "UNITS", &units);
+    let (lo_i, hi_i) = (3 + o + 7, 3 + o + 8);
+    let (lo_spec_i, hi_spec_i) = if is_ptr { (15, 16) } else { (20, 21) };
+    let (rs_i, ls_i, hs_i) = if is_ptr { (17, 18, 19) } else { (22, 23, 24) };
+    put_one(rec, cx, "Low Limit", "LO_LIMIT", Float, false, &g(lo_i));
+    put_one(rec, cx, "High Limit", "HI_LIMIT", Float, false, &g(hi_i));
+    if !is_ptr {
+        put_one(rec, cx, "Starting Value", "START_IN", Float, false, &g(13));
+        put_one(rec, cx, "Increment", "INCR_IN", Float, false, &g(14));
+        set_text(rec, "UNITS_IN", &g(15));
+    }
+    set_text(rec, "C_RESFMT", &g(if is_ptr { 12 } else { 17 }));
+    set_text(rec, "C_LLMFMT", &g(if is_ptr { 13 } else { 18 }));
+    set_text(rec, "C_HLMFMT", &g(if is_ptr { 14 } else { 19 }));
+    put_one(rec, cx, "Lo Spec. Limit", "LO_SPEC", Float, false, &g(lo_spec_i));
+    put_one(rec, cx, "Hi Spec. Limit", "HI_SPEC", Float, false, &g(hi_spec_i));
+    put_one(rec, cx, "Result scale", "RES_SCAL", Int, false, &g(rs_i));
+    put_one(rec, cx, "Lo Limit Scale", "LLM_SCAL", Int, false, &g(ls_i));
+    put_one(rec, cx, "Hi Limit Scale", "HLM_SCAL", Int, false, &g(hs_i));
+    // Unscaled data: the prefix is removed, values are brought to whole units and the scale fields are generated (ATDF p.2-36).
+    if let Some((_, code)) = prefix {
+        let factor = 10f64.powi(-(code as i32));
+        let names: &[&str] = if is_ptr { &["RESULT", "LO_LIMIT", "HI_LIMIT", "LO_SPEC", "HI_SPEC"] } else { &["LO_LIMIT", "HI_LIMIT", "LO_SPEC", "HI_SPEC"] };
+        for n in names {
+            if let Some(Val::R(x)) = rec.get(n).cloned() {
+                rec.set(n, Val::R(x * factor));
+            }
+        }
+        if !is_ptr {
+            if let Some(Val::Arr(a)) = rec.get("RTN_RSLT").cloned() {
+                rec.set("RTN_RSLT", Val::Arr(a.into_iter().map(|v| if let Val::R(x) = v { Val::R(x * factor) } else { v }).collect()));
+            }
+        }
+        for n in ["RES_SCAL", "LLM_SCAL", "HLM_SCAL"] {
+            rec.set(n, Val::I(code as i64));
+        }
+        cx.err(Severity::Info, "Test Units", format!("unscaled data with units prefix {:?}", prefix.unwrap().0), Action::Corrected, Some(format!("scaled to whole units, scale code {code}")));
+    }
+    // Optional Data flag (STDF V4 p.48, p.54): which values are absent.
+    let mut opt: u8 = if is_ptr { 0x02 } else { 0x00 };
+    let absent = |rec: &Rec, n: &str| rec.get(n).is_none();
+    if absent(rec, "RES_SCAL") {
+        opt |= 0x01;
+    }
+    if !is_ptr && absent(rec, "START_IN") {
+        opt |= 0x02;
+    }
+    if absent(rec, "LO_SPEC") {
+        opt |= 0x04;
+    }
+    if absent(rec, "HI_SPEC") {
+        opt |= 0x08;
+    }
+    if absent(rec, "LO_LIMIT") {
+        opt |= 0x10;
+    }
+    if absent(rec, "HI_LIMIT") {
+        opt |= 0x20;
+    }
+    rec.set("OPT_FLAG", Val::B(vec![opt]));
+    if is_ptr && result_missing {
+        if let Some(Val::B(b)) = rec.get("TEST_FLG").cloned() {
+            rec.set("TEST_FLG", Val::B(vec![b[0] | 0x02]));
+        }
+    }
+    let _ = (ls_i, hs_i);
+}
+
+fn ftr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
+    let g = |i: usize| text_of(f, i);
+    put_one(rec, cx, "Test Number", "TEST_NUM", Int, true, &g(0));
+    put_one(rec, cx, "Head Number", "HEAD_NUM", Int, true, &g(1));
+    put_one(rec, cx, "Site Number", "SITE_NUM", Int, true, &g(2));
+    let mut tf: u8 = 0;
+    match g(3).trim() {
+        "P" => {}
+        "F" => tf |= 0x80,
+        "" => tf |= 0x40,
+        o => {
+            cx.err(Severity::Error, "Pass/Fail Flag", format!("{o:?} is not F or P"), Action::Defaulted, Some("no pass/fail indication (TEST_FLG bit 6)".into()));
+            tf |= 0x40;
+        }
+    }
+    for c in g(4).trim().chars() {
+        match c {
+            'A' => tf |= 0x01,
+            'U' => tf |= 0x04,
+            'T' => tf |= 0x08,
+            'N' => tf |= 0x10,
+            'X' => tf |= 0x20,
+            o => cx.err(Severity::Error, "Alarm Flags", format!("{o:?} is not an alarm flag"), Action::Dropped, None),
+        }
+    }
+    rec.set("TEST_FLG", Val::B(vec![tf]));
+    set_text(rec, "VECT_NAM", &g(5));
+    set_text(rec, "TIME_SET", &g(6));
+    let mut opt: u8 = 0b1100_0000;
+    for (i, (atdf, stdf, kind, bit)) in
+        [("Cycle Count", "CYCL_CNT", Int, 0u8), ("Relative Addr.", "REL_VADR", Int, 1), ("Repeat Count", "REPT_CNT", Int, 2), ("Failing Bits", "NUM_FAIL", Int, 3), ("X Fail Addr.", "XFAIL_AD", Int, 4), ("Y Fail Addr.", "YFAIL_AD", Int, 4), ("Vector Offset", "VECT_OFF", Int, 5)]
+            .into_iter()
+            .enumerate()
+    {
+        let mut t = g(7 + i);
+        if stdf == "REL_VADR" && !t.trim().is_empty() {
+            // Relative vector address is hexadecimal (ATDF p.2-42).
+            match u64::from_str_radix(t.trim().trim_start_matches(['X', 'x']), 16) {
+                Ok(v) => t = v.to_string(),
+                Err(_) => {
+                    cx.err(Severity::Error, atdf, format!("{:?} is not hexadecimal", t.trim()), Action::Dropped, Some("treated as missing".into()));
+                    t.clear();
+                }
+            }
+        }
+        put_one(rec, cx, atdf, stdf, kind, false, &t);
+        if rec.get(stdf).is_none() {
+            opt |= 1 << bit;
+        }
+    }
+    for (stdf, _) in [("CYCL_CNT", 0), ("REL_VADR", 1), ("REPT_CNT", 2), ("NUM_FAIL", 3), ("XFAIL_AD", 4), ("YFAIL_AD", 4), ("VECT_OFF", 5)] {
+        if rec.get(stdf).is_none() {
+            let z = rec.fields[rec.idx(stdf).unwrap()].ty;
+            rec.set(stdf, num_val(z, 0));
+        }
+    }
+    rec.set("OPT_FLAG", Val::B(vec![opt]));
+    // Index/state arrays (ATDF p.2-43 to 2-45).
+    let list = |s: &str| -> Vec<u64> { s.split(',').filter(|x| !x.trim().is_empty()).filter_map(|x| x.trim().parse::<u64>().ok()).collect() };
+    let states = |s: &str| -> Vec<u64> { s.split(',').flat_map(|x| x.trim().chars().collect::<Vec<_>>()).filter_map(|c| c.to_digit(16).map(|d| d as u64)).collect() };
+    let (ri, rs, pi, ps) = (list(&g(14)), states(&g(15)), list(&g(16)), states(&g(17)));
+    if ri.len() != rs.len() {
+        cx.err(Severity::Error, "Return States", format!("{} index(es) but {} state(s)", ri.len(), rs.len()), Action::Corrected, Some(format!("both cut to {}", ri.len().min(rs.len()))));
+    }
+    if pi.len() != ps.len() {
+        cx.err(Severity::Error, "Prog. States", format!("{} index(es) but {} state(s)", pi.len(), ps.len()), Action::Corrected, Some(format!("both cut to {}", pi.len().min(ps.len()))));
+    }
+    let (rn, pn) = (ri.len().min(rs.len()), pi.len().min(ps.len()));
+    rec.set("RTN_ICNT", Val::U(rn as u64));
+    rec.set("PGM_ICNT", Val::U(pn as u64));
+    rec.set("RTN_INDX", Val::Arr(ri[..rn].iter().map(|v| Val::U(*v)).collect()));
+    rec.set("RTN_STAT", Val::Arr(rs[..rn].iter().map(|v| Val::U(*v)).collect()));
+    rec.set("PGM_INDX", Val::Arr(pi[..pn].iter().map(|v| Val::U(*v)).collect()));
+    rec.set("PGM_STAT", Val::Arr(ps[..pn].iter().map(|v| Val::U(*v)).collect()));
+    rec.set("FAIL_PIN", bits_of(&list(&g(18))));
+    set_text(rec, "OP_CODE", &g(19));
+    set_text(rec, "TEST_TXT", &g(20));
+    set_text(rec, "ALARM_ID", &g(21));
+    set_text(rec, "PROG_TXT", &g(22));
+    set_text(rec, "RSLT_TXT", &g(23));
+    put_one(rec, cx, "Generator Num", "PATG_NUM", Int, false, &g(24));
+    rec.set("SPIN_MAP", bits_of(&list(&g(25))));
+}
+
+/// A list of PMR indexes as the STDF bit field: bit n set for index n (STDF V4 p.58-59).
+fn bits_of(idx: &[u64]) -> Val {
+    let max = idx.iter().copied().max();
+    match max {
+        None => Val::D(0, Vec::new()),
+        Some(m) => {
+            let bits = m as usize + 1;
+            let mut b = vec![0u8; bits.div_ceil(8)];
+            for &i in idx {
+                b[(i / 8) as usize] |= 1 << (i % 8);
+            }
+            Val::D(bits as u32, b)
+        }
+    }
+}
+
+fn indexes_of(v: Option<&Val>) -> Vec<u64> {
+    let mut out = Vec::new();
+    if let Some(Val::D(bits, b)) = v {
+        for i in 0..*bits as usize {
+            if b.get(i / 8).map(|x| x >> (i % 8) & 1 == 1).unwrap_or(false) {
+                out.push(i as u64);
+            }
+        }
+    }
+    out
+}
+
+fn plr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
+    let g = |i: usize| text_of(f, i);
+    let idx: Vec<u64> = g(0).split(',').filter(|s| !s.trim().is_empty()).filter_map(|s| s.trim().parse::<u64>().ok()).collect();
+    let n = idx.len();
+    if n == 0 {
+        cx.err(Severity::Error, "Index Array", "required field is empty".into(), Action::Placeholder, None);
+    }
+    rec.set("GRP_CNT", Val::U(n as u64));
+    rec.set("GRP_INDX", Val::Arr(idx.into_iter().map(Val::U).collect()));
+    let fit = |mut v: Vec<u64>| {
+        v.resize(n, 0);
+        Val::Arr(v.into_iter().map(Val::U).collect())
+    };
+    let modes: Vec<u64> = g(1).split(',').filter(|s| !s.trim().is_empty()).filter_map(|s| u64::from_str_radix(s.trim(), 16).ok()).collect();
+    let radix: Vec<u64> = g(2)
+        .split(',')
+        .filter(|_| !g(2).is_empty())
+        .map(|s| match s.trim() {
+            "B" => 2,
+            "O" => 8,
+            "D" => 10,
+            "H" => 16,
+            "S" => 20,
+            _ => 0,
+        })
+        .collect();
+    rec.set("GRP_MODE", fit(modes));
+    rec.set("GRP_RADX", fit(radix));
+    // State lists: one per index, separated by '/'; entries by ','; one or two characters each.
+    for (pos, (chal, char_)) in [(3usize, ("PGM_CHAL", "PGM_CHAR")), (4, ("RTN_CHAL", "RTN_CHAR"))] {
+        let lists: Vec<String> = g(pos).split('/').map(|s| s.to_string()).collect();
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        for i in 0..n {
+            let l = lists.get(i).map(|s| s.as_str()).unwrap_or("");
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            for e in l.split(',').filter(|e| !e.is_empty()) {
+                let c: Vec<char> = e.chars().collect();
+                if c.len() == 1 {
+                    b.push(c[0] as u32 as u8);
+                    a.push(b' ');
+                } else {
+                    a.push(c[0] as u32 as u8);
+                    b.push(c[1] as u32 as u8);
+                }
+            }
+            if a.iter().all(|x| *x == b' ') {
+                a.clear();
+            }
+            left.push(Val::C(a));
+            right.push(Val::C(b));
+        }
+        rec.set(chal, Val::Arr(left));
+        rec.set(char_, Val::Arr(right));
+    }
+}
+
+fn gdr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
+    let mut raw: Vec<u8> = Vec::new();
+    let mut count = 0u64;
+    for (i, fld) in f.iter().enumerate() {
+        let mut it = fld.chars();
+        let Some(c) = it.next() else {
+            cx.err(Severity::Error, "Generic Data", format!("field {} is empty", i + 1), Action::Dropped, None);
+            continue;
+        };
+        let rest: String = it.collect();
+        let t = rest.trim();
+        let push_int = |raw: &mut Vec<u8>, code: u8, n: usize, v: i128, signed: bool| -> bool {
+            let ok = if signed { v >= -(1i128 << (8 * n - 1)) && v < (1i128 << (8 * n - 1)) } else { v >= 0 && v < (1i128 << (8 * n)) };
+            if !ok {
+                return false;
+            }
+            raw.push(code);
+            raw.extend((0..n).map(|k| (v >> (8 * k)) as u8));
+            true
+        };
+        let ok = match c {
+            'U' => t.parse::<i128>().map(|v| push_int(&mut raw, 1, 1, v, false)).unwrap_or(false),
+            'M' => t.parse::<i128>().map(|v| push_int(&mut raw, 2, 2, v, false)).unwrap_or(false),
+            'B' => t.parse::<i128>().map(|v| push_int(&mut raw, 3, 4, v, false)).unwrap_or(false),
+            'I' => t.parse::<i128>().map(|v| push_int(&mut raw, 4, 1, v, true)).unwrap_or(false),
+            'S' => t.parse::<i128>().map(|v| push_int(&mut raw, 5, 2, v, true)).unwrap_or(false),
+            'L' => t.parse::<i128>().map(|v| push_int(&mut raw, 6, 4, v, true)).unwrap_or(false),
+            'F' => t.parse::<f32>().map(|v| { raw.push(7); raw.extend(v.to_bits().to_le_bytes()); }).is_ok(),
+            'D' => t.parse::<f64>().map(|v| { raw.push(8); raw.extend(v.to_bits().to_le_bytes()); }).is_ok(),
+            'T' => {
+                let b: Vec<u8> = rest.chars().map(|ch| ch as u32 as u8).take(255).collect();
+                raw.push(10);
+                raw.push(b.len() as u8);
+                raw.extend(b);
+                true
+            }
+            'X' | 'Y' => {
+                let h = t.trim_start_matches(['X', 'x']);
+                if h.len() % 2 == 0 && h.chars().all(|c| c.is_ascii_hexdigit()) && h.len() / 2 <= 255 {
+                    let bytes: Vec<u8> = (0..h.len() / 2).map(|k| u8::from_str_radix(&h[2 * k..2 * k + 2], 16).unwrap()).collect();
+                    if c == 'X' {
+                        raw.push(11);
+                        raw.push(bytes.len() as u8);
+                    } else {
+                        raw.push(12);
+                        raw.extend(((bytes.len() * 8) as u16).to_le_bytes());
+                    }
+                    raw.extend(bytes);
+                    true
+                } else {
+                    false
+                }
+            }
+            'N' => t.parse::<u8>().ok().filter(|v| *v < 16).map(|v| { raw.push(13); raw.push(v); }).is_some(),
+            _ => false,
+        };
+        if ok {
+            count += 1;
+        } else {
+            cx.err(Severity::Error, "Generic Data", format!("field {} ({:?}) is not a valid typed value", i + 1, fld), Action::Dropped, None);
+        }
+    }
+    rec.set("FLD_CNT", Val::U(count));
+    rec.set("GEN_DATA", Val::Raw(raw));
+}
+
+// ---- writing -----------------------------------------------------------------------------------------------------------
+
+fn is_missing(rec: &Rec, stdf: &str, v: &Val) -> bool {
+    let Some(i) = rec.idx(stdf) else { return true };
+    let f = &rec.fields[i];
+    if f.optional() && f.array.is_none() && *v == crate::record::missing_val(f) {
+        return true;
+    }
+    matches!(v, Val::C(b) if b.is_empty()) || matches!(v, Val::B(b) if b.is_empty()) || matches!(v, Val::D(0, _))
+}
+
+fn text_out(v: &Val) -> String {
+    match v {
+        Val::C(b) => b.iter().map(|&c| c as char).collect(),
+        _ => String::new(),
+    }
+}
+
+fn field_out(rec: &Rec, a: &AF) -> String {
+    let Some(v) = rec.get(a.stdf) else { return String::new() };
+    if a.kind == All {
+        return if v.as_u() == Some(255) { String::new() } else { v.as_u().map(|x| x.to_string()).unwrap_or_default() };
+    }
+    if is_missing(rec, a.stdf, v) && !(a.kind == Time && a.req) {
+        return String::new();
+    }
+    match (a.kind, v) {
+        (Int | All, Val::U(x)) => x.to_string(),
+        (Int | All, Val::I(x)) => x.to_string(),
+        (Float, Val::R(x)) => fmt_real(*x),
+        (Time, Val::U(t)) => format_time(*t as u32),
+        (Text | Chr, Val::C(_)) => text_out(v),
+        (Hex, Val::B(b)) => b.iter().map(|x| format!("{x:02X}")).collect(),
+        (IntList, Val::Arr(a)) => a.iter().filter_map(|e| e.as_i().map(|x| x.to_string())).collect::<Vec<_>>().join(","),
+        _ => String::new(),
+    }
+}
+
+/// A real number as the shortest text that reads back as the same f32 value.
+fn fmt_real(x: f64) -> String {
+    let f = x as f32;
+    if x == f as f64 || x.abs() < f32::MAX as f64 {
+        format!("{f}")
+    } else {
+        format!("{x}")
+    }
+}
+
+fn trim_tail(mut f: Vec<String>) -> Vec<String> {
+    while f.last().map(|s| s.is_empty()).unwrap_or(false) {
+        f.pop();
+    }
+    f
+}
+
+fn flag_letters(tf: u8, pm: u8, ftr: bool) -> (String, String, String, String) {
+    let pf = if tf & 0x40 != 0 { "" } else if tf & 0x80 != 0 { "F" } else if pm & 0x20 != 0 && !ftr { "A" } else { "P" };
+    let mut alarm = String::new();
+    for (bit, c) in [(0x01u8, 'A'), (0x04, 'U'), (0x08, 'T'), (0x10, 'N'), (0x20, 'X')] {
+        if tf & bit != 0 {
+            alarm.push(c);
+        }
+    }
+    if !ftr {
+        for (bit, c) in [(0x01u8, 'S'), (0x02, 'D'), (0x04, 'O'), (0x08, 'H'), (0x10, 'L')] {
+            if pm & bit != 0 {
+                alarm.push(c);
+            }
+        }
+    }
+    let mut cmp = String::new();
+    if pm & 0x40 != 0 {
+        cmp.push('L');
+    }
+    if pm & 0x80 != 0 {
+        cmp.push('H');
+    }
+    (pf.to_string(), alarm, cmp, String::new())
+}
+
+fn rec_to_fields(rec: &Rec) -> Vec<String> {
+    let name = rec.def.map(|d| d.name).unwrap_or("");
+    let u = |n: &str| rec.u(n).unwrap_or(0);
+    let opt = |n: &str| rec.get(n).and_then(|v| v.as_u()).unwrap_or(0xFF);
+    let txt = |n: &str| rec.get(n).map(text_out).unwrap_or_default();
+    let real = |n: &str, bit_field: &str, bit: u8, mask: u64| -> String {
+        if opt(bit_field) & (1 << bit) as u64 & mask != 0 {
+            return String::new();
+        }
+        match rec.get(n) {
+            Some(Val::R(x)) => fmt_real(*x),
+            _ => String::new(),
+        }
+    };
+    let miss_i = |n: &str, m: i64| -> String { match rec.i(n) { Some(x) if x != m => x.to_string(), _ => String::new() } };
+    match name {
+        "FAR" => vec!["A".into(), "4".into(), "2".into(), "S".into()],
+        "PRR" => {
+            let flg = u("PART_FLG");
+            let pf = if flg & 0x10 != 0 { "" } else if flg & 0x08 != 0 { "F" } else { "P" };
+            let retest = if flg & 1 != 0 { "I" } else if flg & 2 != 0 { "C" } else { "" };
+            trim_tail(vec![
+                u("HEAD_NUM").to_string(),
+                u("SITE_NUM").to_string(),
+                txt("PART_ID"),
+                u("NUM_TEST").to_string(),
+                pf.into(),
+                u("HARD_BIN").to_string(),
+                match rec.u("SOFT_BIN") { Some(65535) | None => String::new(), Some(x) => x.to_string() },
+                miss_i("X_COORD", -32768),
+                miss_i("Y_COORD", -32768),
+                retest.into(),
+                if flg & 4 != 0 { "Y".into() } else { String::new() },
+                match rec.u("TEST_T") { Some(0) | None => String::new(), Some(x) => x.to_string() },
+                txt("PART_TXT"),
+                match rec.get("PART_FIX") { Some(Val::B(b)) => b.iter().map(|x| format!("{x:02X}")).collect(), _ => String::new() },
+            ])
+        }
+        "TSR" => {
+            let o = opt("OPT_FLAG");
+            let cnt = |n: &str| match rec.u(n) { Some(0xFFFF_FFFF) | None => String::new(), Some(x) => x.to_string() };
+            let hs = |n: &str| match rec.u(n) { Some(255) | None => String::new(), Some(x) => x.to_string() };
+            trim_tail(vec![
+                hs("HEAD_NUM"),
+                hs("SITE_NUM"),
+                u("TEST_NUM").to_string(),
+                txt("TEST_NAM"),
+                txt("TEST_TYP").trim().to_string(),
+                cnt("EXEC_CNT"),
+                cnt("FAIL_CNT"),
+                cnt("ALRM_CNT"),
+                txt("SEQ_NAME"),
+                txt("TEST_LBL"),
+                real("TEST_TIM", "OPT_FLAG", 2, 255),
+                real("TEST_MIN", "OPT_FLAG", 0, 255),
+                real("TEST_MAX", "OPT_FLAG", 1, 255),
+                real("TST_SUMS", "OPT_FLAG", 4, 255),
+                real("TST_SQRS", "OPT_FLAG", 5, 255),
+            ])
+            .into_iter()
+            .map(|s| if o == 0 { s } else { s })
+            .collect()
+        }
+        "PTR" | "MPR" => {
+            let is_ptr = name == "PTR";
+            let tf = u("TEST_FLG") as u8;
+            let pm = u("PARM_FLG") as u8;
+            let (pf, alarm, cmp, _) = flag_letters(tf, pm, false);
+            let o = opt("OPT_FLAG");
+            let res = if is_ptr && tf & 0x02 == 0 { real("RESULT", "TEST_FLG", 9, 0).to_string() } else { String::new() };
+            let lim = |n: &str, bit: u8| -> String {
+                if o & (1 << bit) != 0 || o & (1 << (bit + 2).min(7)) != 0 && (bit == 4 || bit == 5) && false {
+                    String::new()
+                } else {
+                    real(n, "OPT_FLAG", 9, 0)
+                }
+            };
+            // A scale of 0 is the default, so it is left out; it reads back as the same value.
+            let scal = |n: &str, bit: u8| -> String { if o & (1 << bit) != 0 { String::new() } else { match rec.i(n) { Some(0) | None => String::new(), Some(x) => x.to_string() } } };
+            let lo_none = o & 0x50 != 0;
+            let hi_none = o & 0xA0 != 0;
+            let (lo, hi) = (if lo_none { String::new() } else { lim("LO_LIMIT", 4) }, if hi_none { String::new() } else { lim("HI_LIMIT", 5) });
+            let lospec = if o & 0x04 != 0 { String::new() } else { real("LO_SPEC", "OPT_FLAG", 9, 0) };
+            let hispec = if o & 0x08 != 0 { String::new() } else { real("HI_SPEC", "OPT_FLAG", 9, 0) };
+            let (rs, ls, hs) = (scal("RES_SCAL", 0), if lo_none { String::new() } else { scal("LLM_SCAL", 9) }, if hi_none { String::new() } else { scal("HLM_SCAL", 9) });
+            if is_ptr {
+                trim_tail(vec![
+                    u("TEST_NUM").to_string(),
+                    u("HEAD_NUM").to_string(),
+                    u("SITE_NUM").to_string(),
+                    res,
+                    pf,
+                    alarm,
+                    txt("TEST_TXT"),
+                    txt("ALARM_ID"),
+                    cmp,
+                    txt("UNITS"),
+                    lo,
+                    hi,
+                    txt("C_RESFMT"),
+                    txt("C_LLMFMT"),
+                    txt("C_HLMFMT"),
+                    lospec,
+                    hispec,
+                    rs,
+                    ls,
+                    hs,
+                ])
+            } else {
+                let states = match rec.get("RTN_STAT") { Some(Val::Arr(a)) => a.iter().filter_map(|x| x.as_u()).map(|d| format!("{d:X}")).collect::<Vec<_>>().join(","), _ => String::new() };
+                let results = match rec.get("RTN_RSLT") { Some(Val::Arr(a)) => a.iter().filter_map(|x| if let Val::R(r) = x { Some(fmt_real(*r)) } else { None }).collect::<Vec<_>>().join(","), _ => String::new() };
+                let indx = match rec.get("RTN_INDX") { Some(Val::Arr(a)) => a.iter().filter_map(|x| x.as_u()).map(|d| d.to_string()).collect::<Vec<_>>().join(","), _ => String::new() };
+                let (start, incr) = if o & 0x02 != 0 { (String::new(), String::new()) } else { (real("START_IN", "OPT_FLAG", 9, 0), real("INCR_IN", "OPT_FLAG", 9, 0)) };
+                trim_tail(vec![
+                    u("TEST_NUM").to_string(),
+                    u("HEAD_NUM").to_string(),
+                    u("SITE_NUM").to_string(),
+                    states,
+                    results,
+                    pf,
+                    alarm,
+                    txt("TEST_TXT"),
+                    txt("ALARM_ID"),
+                    cmp,
+                    txt("UNITS"),
+                    lo,
+                    hi,
+                    start,
+                    incr,
+                    txt("UNITS_IN"),
+                    indx,
+                    txt("C_RESFMT"),
+                    txt("C_LLMFMT"),
+                    txt("C_HLMFMT"),
+                    lospec,
+                    hispec,
+                    rs,
+                    ls,
+                    hs,
+                ])
+            }
+        }
+        "FTR" => {
+            let tf = u("TEST_FLG") as u8;
+            let (pf, alarm, _, _) = flag_letters(tf, 0, true);
+            let o = opt("OPT_FLAG");
+            let ov = |n: &str, bit: u8, hex: bool| -> String {
+                if o & (1 << bit) != 0 {
+                    return String::new();
+                }
+                match rec.get(n).and_then(|v| v.as_i()) {
+                    Some(x) if hex => format!("{x:X}"),
+                    Some(x) => x.to_string(),
+                    None => String::new(),
+                }
+            };
+            let arr = |n: &str, hex: bool| match rec.get(n) {
+                Some(Val::Arr(a)) => a.iter().filter_map(|x| x.as_u()).map(|d| if hex { format!("{d:X}") } else { d.to_string() }).collect::<Vec<_>>().join(","),
+                _ => String::new(),
+            };
+            let idx = |n: &str| indexes_of(rec.get(n)).iter().map(|d| d.to_string()).collect::<Vec<_>>().join(",");
+            trim_tail(vec![
+                u("TEST_NUM").to_string(),
+                u("HEAD_NUM").to_string(),
+                u("SITE_NUM").to_string(),
+                pf,
+                alarm,
+                txt("VECT_NAM"),
+                txt("TIME_SET"),
+                ov("CYCL_CNT", 0, false),
+                ov("REL_VADR", 1, true),
+                ov("REPT_CNT", 2, false),
+                ov("NUM_FAIL", 3, false),
+                ov("XFAIL_AD", 4, false),
+                ov("YFAIL_AD", 4, false),
+                ov("VECT_OFF", 5, false),
+                arr("RTN_INDX", false),
+                arr("RTN_STAT", true),
+                arr("PGM_INDX", false),
+                arr("PGM_STAT", true),
+                idx("FAIL_PIN"),
+                txt("OP_CODE"),
+                txt("TEST_TXT"),
+                txt("ALARM_ID"),
+                txt("PROG_TXT"),
+                txt("RSLT_TXT"),
+                match rec.u("PATG_NUM") { Some(255) | None => String::new(), Some(x) => x.to_string() },
+                idx("SPIN_MAP"),
+            ])
+        }
+        "PLR" => {
+            let list = |n: &str, f: &dyn Fn(u64) -> String| match rec.get(n) {
+                Some(Val::Arr(a)) => a.iter().filter_map(|x| x.as_u()).map(f).collect::<Vec<_>>().join(","),
+                _ => String::new(),
+            };
+            let states = |chal: &str, char_: &str| -> String {
+                let (Some(Val::Arr(l)), Some(Val::Arr(r))) = (rec.get(chal), rec.get(char_)) else {
+                    return match rec.get(char_) {
+                        Some(Val::Arr(r)) => r.iter().map(|x| text_out(x).chars().map(|c| c.to_string()).collect::<Vec<_>>().join(",")).collect::<Vec<_>>().join("/"),
+                        _ => String::new(),
+                    };
+                };
+                r.iter()
+                    .enumerate()
+                    .map(|(i, rv)| {
+                        let rb = text_out(rv);
+                        let lb = l.get(i).map(text_out).unwrap_or_default();
+                        rb.chars().enumerate().map(|(k, c)| match lb.chars().nth(k) { Some(a) if a != ' ' => format!("{a}{c}"), _ => c.to_string() }).collect::<Vec<_>>().join(",")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/")
+            };
+            trim_tail(vec![
+                list("GRP_INDX", &|d| d.to_string()),
+                list("GRP_MODE", &|d| format!("{d:X}")),
+                list("GRP_RADX", &|d| match d { 2 => "B", 8 => "O", 10 => "D", 16 => "H", 20 => "S", _ => "" }.to_string()),
+                states("PGM_CHAL", "PGM_CHAR"),
+                states("RTN_CHAL", "RTN_CHAR"),
+            ])
+        }
+        "GDR" => {
+            let Some(Val::Raw(b)) = rec.get("GEN_DATA") else { return Vec::new() };
+            let mut out = Vec::new();
+            let mut p = 0usize;
+            let n = rec.u("FLD_CNT").unwrap_or(0);
+            for _ in 0..n {
+                let Some(&code) = b.get(p) else { break };
+                p += 1;
+                let rd = |p: &mut usize, n: usize| -> u64 {
+                    let mut v = 0u64;
+                    for k in 0..n {
+                        v |= (b.get(*p + k).copied().unwrap_or(0) as u64) << (8 * k);
+                    }
+                    *p += n;
+                    v
+                };
+                match code {
+                    0 => {}
+                    1 => out.push(format!("U{}", rd(&mut p, 1))),
+                    2 => out.push(format!("M{}", rd(&mut p, 2))),
+                    3 => out.push(format!("B{}", rd(&mut p, 4))),
+                    4 => out.push(format!("I{}", rd(&mut p, 1) as u8 as i8)),
+                    5 => out.push(format!("S{}", rd(&mut p, 2) as u16 as i16)),
+                    6 => out.push(format!("L{}", rd(&mut p, 4) as u32 as i32)),
+                    7 => out.push(format!("F{}", f32::from_bits(rd(&mut p, 4) as u32))),
+                    8 => out.push(format!("D{}", f64::from_bits(rd(&mut p, 8)))),
+                    10 => {
+                        let l = rd(&mut p, 1) as usize;
+                        out.push(format!("T{}", b[p..(p + l).min(b.len())].iter().map(|&c| c as char).collect::<String>()));
+                        p += l;
+                    }
+                    11 => {
+                        let l = rd(&mut p, 1) as usize;
+                        out.push(format!("X{}", b[p..(p + l).min(b.len())].iter().map(|x| format!("{x:02X}")).collect::<String>()));
+                        p += l;
+                    }
+                    12 => {
+                        let bits = rd(&mut p, 2) as usize;
+                        let l = bits.div_ceil(8);
+                        out.push(format!("Y{}", b[p..(p + l).min(b.len())].iter().map(|x| format!("{x:02X}")).collect::<String>()));
+                        p += l;
+                    }
+                    13 => out.push(format!("N{}", rd(&mut p, 1))),
+                    _ => break,
+                }
+            }
+            out
+        }
+        n => {
+            let table = SIMPLE.iter().find(|s| s.0 == n).map(|s| s.2).unwrap_or(&[]);
+            trim_tail(table.iter().map(|a| field_out(rec, a)).collect())
+        }
+    }
+}
+
+/// Write records as ATDF. Records that ATDF does not define (the V4-2007 scan records, custom codes) cannot be written.
+pub fn write(recs: &[Rec], rep: &mut Report) -> Vec<u8> {
+    let mut out = String::new();
+    for r in recs {
+        let Some(d) = r.def else {
+            rep.add(Severity::Error, None, &r.name(), None, "ATDF p.2-2", "record type has no ATDF form", Action::Dropped, None);
+            continue;
+        };
+        if d.since != crate::layout::Since::V4 || r.fields.is_empty() {
+            rep.add(Severity::Error, None, d.name, None, "ATDF p.2-2", "record type has no ATDF form", Action::Dropped, None);
+            continue;
+        }
+        let f = rec_to_fields(r);
+        out.push_str(d.name);
+        out.push(':');
+        out.push_str(&f.join("|"));
+        out.push('\n');
+    }
+    out.chars().map(|c| c as u32 as u8).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_round_trip() {
+        let t = parse_time("8:14:59 23-JUL-1992").unwrap();
+        assert_eq!(format_time(t), "8:14:59 23-JUL-1992");
+        assert_eq!(parse_time("0:00:00 1-JAN-1970"), Some(0));
+        assert!(parse_time("25:00:00 1-JAN-1990").is_none());
+    }
+}

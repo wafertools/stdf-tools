@@ -1,0 +1,105 @@
+# stdf-repair
+
+Repairs incomplete or invalid STDF and ATDF test data files and writes a report of what was wrong. It can also convert
+between the two formats.
+
+```
+stdf-repair in.stdf -o out.stdf --report report.txt
+stdf-repair lot1.stdf lot2.atdf.gz -o fixed/ -j 8
+stdf-repair in.atdf --to stdf -o out.stdf
+```
+
+Every check, default and repair follows a section of the specifications. The report names that section for each defect,
+so nothing in the tool is a guess about what a file "should" contain.
+
+## Specifications
+
+The specifications are read from `~/projects/wafertools/specs`. This is every file in that folder:
+
+| File                                                        | Used for                                         |
+| ----------------------------------------------------------- | ------------------------------------------------ |
+| `STDF-v4-spec.pdf`                                          | STDF V4 record layouts, rules and data types     |
+| `stdf_V4-2007_spec.pdf`                                     | STDF V4-2007 additions (VUR, PSR, NMR, CNR, SSR, CDR, STR) |
+| `ATDF-spec.pdf`                                             | ATDF V5.00.00 (ATDF version 2) record layouts and rules |
+| `AEC_Q001_Rev_D.pdf`                                        | Not used: automotive part average testing        |
+| `SEMF-v1-spec.pdf`                                          | Not used: a different file format               |
+| `T6_1 AEC 2025 EU Workshop - NXP-Ippon Innovation.pdf`      | Not used: workshop slides                        |
+
+Page references in the report look like `STDF V4 p.18-20` or `ATDF p.2-34 to 2-37`.
+
+## What it checks and repairs
+
+STDF (V4 and V4-2007, both byte orders):
+
+- Record framing: wrong or damaged REC_LEN, bytes between records, a truncated last record, unknown record types.
+  After damage the reader looks for the next place where several valid records follow each other.
+- Field values: truncated or over-long fields, array counts, reserved flag bits, codes outside the legal set, bins
+  and coordinates outside their range, non-finite numbers, GDR typed lists.
+- Optional fields: a trailing optional field may be left out. An optional field that sits before a field that is
+  present gets the spec's own missing value.
+- File structure: one FAR first, one MIR, one MRR last, at least one PCR, an ATR after the FAR when the file is
+  changed, PIR/PRR and WIR/WRR pairs for each head and site.
+
+ATDF (version 2): record and field order, separator (from the sixth character), CR/LF line ends, continuation lines,
+times, numbers, hexadecimal fields, pass/fail and alarm letters, units prefixes in unscaled files, GDR typed values.
+The same file-structure checks as STDF apply because both formats are read into one record model.
+
+## Placeholders are not measurements
+
+Where the spec defines a way to say "missing" (a zero-length string, a flag bit, a reserved value), that is used and the
+report says `defaulted`. Where it does not (for example a required HARD_BIN), a placeholder is written and the report
+says `placeholder`. A placeholder is not a measurement. The summary at the top of the text report counts them, and the
+JSON report (`--json`) lists each one with its byte offset or line number.
+
+Parts that this tool had to close (a missing PRR) are written with PART_FLG bit 4 set (no pass/fail indication) and bit 2
+set (abnormal end of testing). Their bins are placeholders: do not read them as bin 0.
+
+## Reports and exit codes
+
+The text report has a summary, a count per record type and a table with one line per defect: position, record, field,
+spec section, problem and the action taken. Severity is `error`, `warning` or `info`.
+
+| Exit code | Meaning                                   |
+| --------- | ----------------------------------------- |
+| 0         | The file was clean                        |
+| 1         | The file was repaired                     |
+| 2         | The file could not be recovered           |
+
+With several inputs the exit code is the highest of them. `--dry-run` reports without writing.
+
+## Options
+
+```
+-o, --output PATH     output file, or a directory when there are several inputs
+    --report PATH     text report (a directory when there are several inputs)
+    --json PATH       report as JSON
+    --format FMT      stdf | atdf | auto (default: decided from content)
+    --to FMT          convert to stdf | atdf
+    --dry-run         report only
+    --no-atr          do not add an audit trail record
+    --no-synthesise   do not create missing records
+    --drop-unknown    drop record types the spec does not define
+-j, --jobs N          files repaired at the same time
+-q, --quiet           one line per file
+```
+
+Input may be gzip or bzip2 compressed (recognised from content).
+
+## What is not covered
+
+- PSR and STR records are framed and passed through; their contents are not checked.
+- STDF files with CPU_TYPE 0 (DEC floating point) are refused.
+- Several STDF streams joined end to end in one file are not split.
+- V4-2007 records have no ATDF form, so they are dropped, with a report line, when converting to ATDF.
+- Where the specifications disagree or contain a typing mistake, the tool follows the clearer text and the report names
+  the section. Two known cases: the V4-2007 WRR sub-type is printed as 10 and is 20; the STR table lists CYC_CNT twice.
+
+## Tests
+
+```
+cargo test
+```
+
+The STDF test files are written byte by byte from the spec, not from the tool's own layout tables, so a mistake in a
+table cannot hide itself. They are cut at every byte, have each record removed, have lengths damaged and bytes flipped.
+Each test checks that nothing crashes, that defects are reported, and that repairing the repaired file changes nothing.

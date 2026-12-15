@@ -1,0 +1,24 @@
+[package]
+name = "stdf-repair"
+version = "0.1.0"
+edition = "2021"
+description = "Repairs incomplete or invalid STDF and ATDF test data files and reports what was wrong, with a spec reference for every check"
+license = "MIT"
+rust-version = "1.75"
+
+[lib]
+name = "stdf_repair"
+path = "src/lib.rs"
+
+[[bin]]
+name = "stdf-repair"
+path = "src/main.rs"
+
+[dependencies]
+# Pure-Rust codecs for .gz and .bz2 input; the core builds without them for wasm32.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+bzip2 = "0.6"
+
+[profile.release]
+lto = true
+codegen-units = 1

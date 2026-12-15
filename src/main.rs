@@ -1,0 +1,223 @@
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use stdf_repair::check::Options;
+use stdf_repair::{decompress, repair_bytes, Format};
+
+const USAGE: &str = "\
+stdf-repair: repair incomplete or invalid STDF files and report what was wrong
+
+usage: stdf-repair INPUT... [-o OUTPUT|DIR] [options]
+
+  -o, --output PATH     repaired file (one input) or directory (several inputs)
+      --report FILE     write the text report here (one input) or into DIR (several); default: print to stderr
+      --json FILE       also write the report as JSON
+      --to FMT          convert to stdf | atdf (default: keep the input's format)
+      --format FMT      stdf | atdf | auto (default auto: decided from content)
+      --dry-run         report only; write no repaired file
+      --no-atr          do not add an Audit Trail Record when something was changed
+      --no-synthesise   do not create missing FAR/MIR/PCR/MRR or PIR/PRR, WIR/WRR partners
+      --drop-unknown    drop records of a type the spec does not define
+  -j, --jobs N          files repaired at once (default: all cores)
+  -q, --quiet           print only the summary line per file
+  -h, --help
+
+exit status: 0 clean, 1 something was repaired or flagged, 2 a file could not be recovered";
+
+struct Args {
+    inputs: Vec<PathBuf>,
+    output: Option<PathBuf>,
+    report: Option<PathBuf>,
+    json: Option<PathBuf>,
+    format: Option<Format>,
+    to: Option<Format>,
+    dry_run: bool,
+    atr: bool,
+    synthesise: bool,
+    drop_unknown: bool,
+    jobs: usize,
+    quiet: bool,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut a = Args {
+        inputs: vec![],
+        output: None,
+        report: None,
+        json: None,
+        format: None,
+        to: None,
+        dry_run: false,
+        atr: true,
+        synthesise: true,
+        drop_unknown: false,
+        jobs: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
+        quiet: false,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(s) = it.next() {
+        let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
+        match s.as_str() {
+            "-h" | "--help" => return Err(String::new()),
+            "-o" | "--output" => a.output = Some(val("--output")?.into()),
+            "--report" => a.report = Some(val("--report")?.into()),
+            "--json" => a.json = Some(val("--json")?.into()),
+            "--format" => {
+                a.format = match val("--format")?.as_str() {
+                    "stdf" => Some(Format::Stdf),
+                    "atdf" => Some(Format::Atdf),
+                    "auto" => None,
+                    o => return Err(format!("unknown format {o}")),
+                }
+            }
+            "--to" => {
+                a.to = match val("--to")?.as_str() {
+                    "stdf" => Some(Format::Stdf),
+                    "atdf" => Some(Format::Atdf),
+                    o => return Err(format!("unknown format {o}")),
+                }
+            }
+            "--dry-run" => a.dry_run = true,
+            "--no-atr" => a.atr = false,
+            "--no-synthesise" => a.synthesise = false,
+            "--drop-unknown" => a.drop_unknown = true,
+            "-j" | "--jobs" => a.jobs = val("--jobs")?.parse::<usize>().map_err(|e| e.to_string())?.max(1),
+            "-q" | "--quiet" => a.quiet = true,
+            f if f.starts_with('-') && f.len() > 1 => return Err(format!("unknown option {f}")),
+            _ => a.inputs.push(s.into()),
+        }
+    }
+    if a.inputs.is_empty() {
+        return Err("no input file".into());
+    }
+    if a.inputs.len() > 1 && !a.dry_run && a.output.is_none() {
+        return Err("several inputs need -o DIR (or --dry-run)".into());
+    }
+    Ok(a)
+}
+
+fn out_path(a: &Args, input: &Path) -> Option<PathBuf> {
+    let o = a.output.as_ref()?;
+    if a.inputs.len() > 1 || o.is_dir() {
+        let name = input.file_name()?;
+        // A compressed input is written decompressed, so drop the codec suffix.
+        let mut n = name.to_string_lossy().to_string();
+        for ext in [".gz", ".bz2"] {
+            if let Some(s) = n.strip_suffix(ext) {
+                n = s.to_string();
+            }
+        }
+        Some(o.join(n))
+    } else {
+        Some(o.clone())
+    }
+}
+
+fn report_path(base: &Option<PathBuf>, a: &Args, input: &Path, ext: &str) -> Option<PathBuf> {
+    let b = base.as_ref()?;
+    if a.inputs.len() > 1 || b.is_dir() {
+        let stem = input.file_name()?.to_string_lossy().to_string();
+        Some(b.join(format!("{stem}.{ext}")))
+    } else {
+        Some(b.clone())
+    }
+}
+
+fn now() -> u32 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(0)
+}
+
+/// One file: returns its exit code and a line for the summary.
+fn run_one(a: &Args, input: &Path) -> (i32, String, String) {
+    let raw = match std::fs::read(input) {
+        Ok(d) => d,
+        Err(e) => return (2, format!("{}: cannot read: {e}", input.display()), String::new()),
+    };
+    let data = match decompress(raw) {
+        Ok(d) => d,
+        Err(e) => return (2, format!("{}: cannot decompress: {e}", input.display()), String::new()),
+    };
+    let opts = Options {
+        synthesise: a.synthesise,
+        drop_unknown: a.drop_unknown,
+        to: a.to,
+        audit_time: if a.atr { Some(now()) } else { None },
+        ..Options::default()
+    };
+    let out = repair_bytes(&input.display().to_string(), &data, a.format, &opts);
+    let code = out.report.exit_code();
+    let text = out.report.to_text();
+    if let (Some(bytes), false) = (&out.output, a.dry_run) {
+        if let Some(p) = out_path(a, input) {
+            if let Err(e) = std::fs::write(&p, bytes) {
+                return (2, format!("{}: cannot write {}: {e}", input.display(), p.display()), text);
+            }
+        }
+    }
+    if let Some(p) = report_path(&a.report, a, input, "report.txt") {
+        let _ = std::fs::write(p, &text);
+    }
+    if let Some(p) = report_path(&a.json, a, input, "report.json") {
+        let _ = std::fs::write(p, out.report.to_json());
+    }
+    let r = &out.report;
+    let line = format!(
+        "{}: {} - {} records read, {} repaired, {} dropped, {} synthesised; {} error, {} warning",
+        input.display(),
+        match code {
+            0 => "clean",
+            1 => "repaired",
+            _ => "unrecoverable",
+        },
+        r.records_read,
+        r.records_repaired,
+        r.records_dropped,
+        r.records_synthesised,
+        r.count(stdf_repair::report::Severity::Error),
+        r.count(stdf_repair::report::Severity::Warning)
+    );
+    (code, line, text)
+}
+
+fn main() -> ExitCode {
+    let a = match parse_args() {
+        Ok(a) => a,
+        Err(e) => {
+            if e.is_empty() {
+                println!("{USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            eprintln!("stdf-repair: {e}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    if a.inputs.len() > 1 {
+        if let Some(o) = &a.output {
+            let _ = std::fs::create_dir_all(o);
+        }
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..a.jobs.min(a.inputs.len()) {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if i >= a.inputs.len() {
+                    break;
+                }
+                let r = run_one(&a, &a.inputs[i]);
+                results.lock().unwrap().push((i, r));
+            });
+        }
+    });
+    let mut res = results.into_inner().unwrap();
+    res.sort_by_key(|(i, _)| *i);
+    let mut worst = 0;
+    for (_, (code, line, text)) in &res {
+        worst = worst.max(*code);
+        println!("{line}");
+        if !a.quiet && a.report.is_none() && a.inputs.len() == 1 {
+            eprintln!("{text}");
+        }
+    }
+    ExitCode::from(worst as u8)
+}

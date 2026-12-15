@@ -1,0 +1,270 @@
+//! The issue list: one entry per defect, with a position, record, field, spec reference, the problem, the action taken
+//! and a severity. Rendered as text or JSON.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    /// The file is valid here; worth knowing.
+    Info,
+    /// Not what the spec allows, and nothing was lost by correcting it.
+    Warning,
+    /// Data was missing or wrong and a value was dropped, defaulted or synthesised.
+    Error,
+}
+
+impl Severity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Severity::Info => "info",
+            Severity::Warning => "warning",
+            Severity::Error => "error",
+        }
+    }
+}
+
+/// What the tool did about a defect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Left as it was.
+    Kept,
+    /// The spec's own missing/invalid encoding was written.
+    Defaulted,
+    /// No spec encoding exists; a placeholder was written. It is not a measurement.
+    Placeholder,
+    /// A value computed from other data in the file.
+    Derived,
+    /// Bytes or a record were removed.
+    Dropped,
+    /// A value or record was shortened.
+    Truncated,
+    /// A record was created.
+    Synthesised,
+    /// A record was moved to where the spec puts it.
+    Moved,
+    /// A value was changed to the nearest legal one.
+    Corrected,
+}
+
+impl Action {
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::Kept => "kept",
+            Action::Defaulted => "defaulted",
+            Action::Placeholder => "placeholder",
+            Action::Derived => "derived",
+            Action::Dropped => "dropped",
+            Action::Truncated => "truncated",
+            Action::Synthesised => "synthesised",
+            Action::Moved => "moved",
+            Action::Corrected => "corrected",
+        }
+    }
+    /// Counts as a change to the file.
+    pub fn changes_file(self) -> bool {
+        self != Action::Kept
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Issue {
+    pub severity: Severity,
+    /// Byte offset (STDF) or 1-based line number (ATDF) in the input; None for file-level findings.
+    pub at: Option<u64>,
+    pub rec: String,
+    pub field: Option<String>,
+    pub spec: String,
+    pub problem: String,
+    pub action: Action,
+    /// Text describing the value written, if any ("0", "space", ...).
+    pub detail: Option<String>,
+}
+
+#[derive(Default, Debug)]
+pub struct Report {
+    pub file: String,
+    pub format: String,
+    pub issues: Vec<Issue>,
+    pub records_read: u64,
+    pub records_written: u64,
+    pub records_repaired: u64,
+    pub records_dropped: u64,
+    pub records_synthesised: u64,
+    /// The input could not be recovered at all.
+    pub fatal: Option<String>,
+}
+
+impl Report {
+    pub fn new(file: &str, format: &str) -> Self {
+        Report { file: file.to_string(), format: format.to_string(), ..Default::default() }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add(
+        &mut self,
+        severity: Severity,
+        at: Option<u64>,
+        rec: &str,
+        field: Option<&str>,
+        spec: &str,
+        problem: impl Into<String>,
+        action: Action,
+        detail: Option<String>,
+    ) {
+        self.issues.push(Issue {
+            severity,
+            at,
+            rec: rec.to_string(),
+            field: field.map(|s| s.to_string()),
+            spec: spec.to_string(),
+            problem: problem.into(),
+            action,
+            detail,
+        });
+    }
+
+    pub fn count(&self, s: Severity) -> usize {
+        self.issues.iter().filter(|i| i.severity == s).count()
+    }
+
+    /// 0 clean, 1 something was repaired or flagged, 2 could not recover.
+    pub fn exit_code(&self) -> i32 {
+        if self.fatal.is_some() {
+            2
+        } else if self.issues.iter().any(|i| i.severity != Severity::Info) {
+            1
+        } else {
+            0
+        }
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut o = String::new();
+        let _ = writeln!(o, "stdf-repair report: {} ({})", self.file, self.format);
+        let _ = writeln!(o, "{}", "=".repeat(60));
+        if let Some(f) = &self.fatal {
+            let _ = writeln!(o, "UNRECOVERABLE: {f}");
+        }
+        let _ = writeln!(
+            o,
+            "records read {}   written {}   repaired {}   dropped {}   synthesised {}",
+            self.records_read, self.records_written, self.records_repaired, self.records_dropped, self.records_synthesised
+        );
+        let _ = writeln!(
+            o,
+            "issues: {} error, {} warning, {} info",
+            self.count(Severity::Error),
+            self.count(Severity::Warning),
+            self.count(Severity::Info)
+        );
+        let mut by_rec: BTreeMap<&str, (usize, usize, usize)> = BTreeMap::new();
+        for i in &self.issues {
+            let e = by_rec.entry(i.rec.as_str()).or_default();
+            match i.severity {
+                Severity::Error => e.0 += 1,
+                Severity::Warning => e.1 += 1,
+                Severity::Info => e.2 += 1,
+            }
+        }
+        if !by_rec.is_empty() {
+            let _ = writeln!(o, "\nby record type (error / warning / info):");
+            for (r, (e, w, i)) in &by_rec {
+                let _ = writeln!(o, "  {r:<6} {e} / {w} / {i}");
+            }
+        }
+        let placeholders = self.issues.iter().filter(|i| i.action == Action::Placeholder).count();
+        if placeholders > 0 {
+            let _ = writeln!(
+                o,
+                "\nNOTE: {placeholders} value(s) are placeholders the spec has no missing-value encoding for. They are not \
+                 measurements; each is marked 'placeholder' below."
+            );
+        }
+        let _ = writeln!(o, "\n{:<9} {:<10} {:<6} {:<10} {:<22} problem -> action", "severity", "position", "record", "field", "spec");
+        for i in &self.issues {
+            let at = i.at.map(|a| a.to_string()).unwrap_or_else(|| "-".into());
+            let _ = write!(
+                o,
+                "{:<9} {:<10} {:<6} {:<10} {:<22} {} -> {}",
+                i.severity.label(),
+                at,
+                i.rec,
+                i.field.as_deref().unwrap_or("-"),
+                i.spec,
+                i.problem,
+                i.action.label()
+            );
+            if let Some(d) = &i.detail {
+                let _ = write!(o, " ({d})");
+            }
+            o.push('\n');
+        }
+        o
+    }
+
+    pub fn to_json(&self) -> String {
+        let mut o = String::new();
+        o.push_str("{\n");
+        let _ = writeln!(o, "  \"file\": {},", jstr(&self.file));
+        let _ = writeln!(o, "  \"format\": {},", jstr(&self.format));
+        match &self.fatal {
+            Some(f) => {
+                let _ = writeln!(o, "  \"fatal\": {},", jstr(f));
+            }
+            None => o.push_str("  \"fatal\": null,\n"),
+        }
+        let _ = writeln!(
+            o,
+            "  \"summary\": {{\"records_read\": {}, \"records_written\": {}, \"records_repaired\": {}, \"records_dropped\": {}, \"records_synthesised\": {}, \"errors\": {}, \"warnings\": {}, \"info\": {}}},",
+            self.records_read,
+            self.records_written,
+            self.records_repaired,
+            self.records_dropped,
+            self.records_synthesised,
+            self.count(Severity::Error),
+            self.count(Severity::Warning),
+            self.count(Severity::Info)
+        );
+        o.push_str("  \"issues\": [");
+        for (n, i) in self.issues.iter().enumerate() {
+            if n > 0 {
+                o.push(',');
+            }
+            let _ = write!(
+                o,
+                "\n    {{\"severity\": {}, \"at\": {}, \"record\": {}, \"field\": {}, \"spec\": {}, \"problem\": {}, \"action\": {}, \"detail\": {}}}",
+                jstr(i.severity.label()),
+                i.at.map(|a| a.to_string()).unwrap_or_else(|| "null".into()),
+                jstr(&i.rec),
+                i.field.as_deref().map(jstr).unwrap_or_else(|| "null".into()),
+                jstr(&i.spec),
+                jstr(&i.problem),
+                jstr(i.action.label()),
+                i.detail.as_deref().map(jstr).unwrap_or_else(|| "null".into())
+            );
+        }
+        o.push_str("\n  ]\n}\n");
+        o
+    }
+}
+
+fn jstr(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(o, "\\u{:04x}", c as u32);
+            }
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}

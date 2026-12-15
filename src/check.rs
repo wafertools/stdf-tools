@@ -1,0 +1,616 @@
+//! Value checks per record, and the file-level order and pairing rules. Every finding names its spec page.
+
+use crate::layout::{by_name, Since};
+use crate::record::{Order, Rec, Val};
+use crate::report::{Action, Report, Severity};
+use std::collections::HashMap;
+
+fn note(rep: &mut Report, rec: &Rec, field: Option<&str>, spec: &str, sev: Severity, problem: String, act: Action, detail: Option<String>) {
+    rep.add(sev, if rec.synthesised { None } else { Some(rec.at) }, &rec.name(), field, spec, problem, act, detail);
+}
+
+fn bytes_of(v: Option<&Val>) -> Option<&[u8]> {
+    match v {
+        Some(Val::C(b)) | Some(Val::B(b)) => Some(b),
+        _ => None,
+    }
+}
+
+/// Replace a C*1 field that holds a value outside `allowed` with the spec's missing value (a space).
+fn fix_char(rec: &mut Rec, field: &str, allowed: &dyn Fn(u8) -> bool, spec: &str, what: &str, rep: &mut Report) {
+    let Some(b) = bytes_of(rec.get(field)).map(|b| b.to_vec()) else { return };
+    let c = b.first().copied().unwrap_or(b' ');
+    if c != b' ' && !allowed(c) {
+        note(rep, rec, Some(field), spec, Severity::Warning, format!("{field} {:?} is not {what}", c as char), Action::Defaulted, Some("space (missing)".into()));
+        rec.set(field, Val::C(b" ".to_vec()));
+        rec.repaired = true;
+    }
+}
+
+fn fix_bits(rec: &mut Rec, field: &str, clear: u8, set: u8, spec: &str, why: &str, rep: &mut Report) {
+    let Some(b) = bytes_of(rec.get(field)).and_then(|b| b.first().copied()) else { return };
+    let new = (b & !clear) | set;
+    if new != b {
+        note(rep, rec, Some(field), spec, Severity::Warning, format!("{field} {why}"), Action::Corrected, Some(format!("0x{b:02X} -> 0x{new:02X}")));
+        rec.set(field, Val::B(vec![new]));
+        rec.repaired = true;
+    }
+}
+
+/// Per-record value checks. Repairs only where the spec says what the value should be.
+pub fn check_values(rec: &mut Rec, rep: &mut Report) {
+    let Some(def) = rec.def else { return };
+    let spec = def.spec;
+    let name = def.name;
+
+    // Floating point values must be finite numbers.
+    for i in 0..rec.fields.len() {
+        if let Some(Val::R(x)) = &rec.vals[i] {
+            if !x.is_finite() {
+                let fname = rec.fields[i].name;
+                if let Some((flag, bit)) = crate::record::flag_bit(name, fname) {
+                    note(rep, rec, Some(fname), spec, Severity::Error, "value is not a finite number".into(), Action::Defaulted, Some("value set to 0 and its invalid flag set".into()));
+                    rec.vals[i] = Some(Val::R(0.0));
+                    if let Some(Val::B(b)) = rec.get(flag).cloned() {
+                        rec.set(flag, Val::B(vec![b[0] | (1 << bit)]));
+                    }
+                    rec.repaired = true;
+                } else {
+                    note(rep, rec, Some(fname), spec, Severity::Error, "value is not a finite number; the spec has no encoding to mark it missing".into(), Action::Kept, None);
+                }
+            }
+        }
+    }
+
+    match name {
+        "FAR" => {
+            if let Some(v) = rec.u("STDF_VER") {
+                if v != 4 {
+                    note(rep, rec, Some("STDF_VER"), spec, Severity::Error, format!("STDF_VER {v}: this tool reads STDF version 4 only"), Action::Kept, None);
+                }
+            }
+        }
+        "MIR" => {
+            if let Some(b) = bytes_of(rec.get("MODE_COD")).and_then(|b| b.first().copied()) {
+                let ok = b"ACDEMPQ ".contains(&b) || b.is_ascii_digit();
+                if !ok {
+                    note(rep, rec, Some("MODE_COD"), spec, Severity::Warning, format!("MODE_COD {:?} is not a defined code (A C D E M P Q, 0-9 for customers)", b as char), Action::Kept, None);
+                }
+            }
+            for f in ["PROT_COD", "CMOD_COD"] {
+                fix_char(rec, f, &|c| c.is_ascii_digit() || c.is_ascii_uppercase(), spec, "0-9 or A-Z", rep);
+            }
+        }
+        "MRR" => fix_char(rec, "DISP_COD", &|c| c.is_ascii_digit() || c.is_ascii_uppercase(), spec, "0-9 or A-Z", rep),
+        "HBR" | "SBR" => {
+            let (num, pf) = if name == "HBR" { ("HBIN_NUM", "HBIN_PF") } else { ("SBIN_NUM", "SBIN_PF") };
+            fix_char(rec, pf, &|c| c == b'P' || c == b'F', spec, "P, F or a space", rep);
+            if let Some(n) = rec.u(num) {
+                if n > 32767 {
+                    note(rep, rec, Some(num), spec, Severity::Error, format!("{num} {n} is above the legal maximum 32767"), Action::Kept, None);
+                }
+            }
+        }
+        "PMR" => {
+            if let Some(n) = rec.u("PMR_INDX") {
+                if !(1..=32767).contains(&n) {
+                    note(rep, rec, Some("PMR_INDX"), spec, Severity::Error, format!("PMR_INDX {n} is outside 1-32767"), Action::Kept, None);
+                }
+            }
+        }
+        "PGR" => {
+            if let Some(n) = rec.u("GRP_INDX") {
+                if n < 32768 {
+                    note(rep, rec, Some("GRP_INDX"), spec, Severity::Error, format!("GRP_INDX {n} is outside 32768-65535"), Action::Kept, None);
+                }
+            }
+        }
+        "PLR" => {
+            if rec.u("GRP_CNT") == Some(0) {
+                note(rep, rec, Some("GRP_CNT"), spec, Severity::Error, "GRP_CNT must be greater than zero".into(), Action::Kept, None);
+            }
+        }
+        "WCR" => {
+            if let Some(u) = rec.u("WF_UNITS") {
+                if u > 4 {
+                    note(rep, rec, Some("WF_UNITS"), spec, Severity::Warning, format!("WF_UNITS {u} is not 0-4"), Action::Defaulted, Some("0 (unknown units)".into()));
+                    rec.set("WF_UNITS", Val::U(0));
+                    rec.repaired = true;
+                }
+            }
+            fix_char(rec, "WF_FLAT", &|c| b"UDLR".contains(&c), spec, "U, D, L, R or a space", rep);
+            fix_char(rec, "POS_X", &|c| b"LR".contains(&c), spec, "L, R or a space", rep);
+            fix_char(rec, "POS_Y", &|c| b"UD".contains(&c), spec, "U, D or a space", rep);
+        }
+        "PRR" => {
+            fix_bits(rec, "PART_FLG", 0xE0, 0, spec, "bits 5-7 are reserved and must be 0", rep);
+            if let Some(f) = rec.u("PART_FLG") {
+                if f & 3 == 3 {
+                    note(rep, rec, Some("PART_FLG"), spec, Severity::Warning, "bits 0 and 1 are both set; only one may be".into(), Action::Kept, Some("which one was meant cannot be known".into()));
+                }
+            }
+            if let Some(n) = rec.u("HARD_BIN") {
+                if n > 32767 {
+                    note(rep, rec, Some("HARD_BIN"), spec, Severity::Error, format!("HARD_BIN {n} is above the legal maximum 32767"), Action::Kept, None);
+                }
+            }
+            if let Some(n) = rec.u("SOFT_BIN") {
+                if n > 32767 && n != 65535 {
+                    note(rep, rec, Some("SOFT_BIN"), spec, Severity::Error, format!("SOFT_BIN {n} is above 32767 and is not the missing value 65535"), Action::Kept, None);
+                }
+            }
+            for f in ["X_COORD", "Y_COORD"] {
+                if let Some(v) = rec.i(f) {
+                    // -32768 is the missing value; every other i16 is in -32767..32767.
+                    let _ = v;
+                }
+            }
+        }
+        "TSR" => {
+            let allowed: &dyn Fn(u8) -> bool = &|c| b"PFM".contains(&c);
+            fix_char(rec, "TEST_TYP", allowed, spec, "P, F, M or a space", rep);
+            fix_bits(rec, "OPT_FLAG", 0, 0b1100_1000, spec, "reserved bits 3, 6 and 7 must be 1", rep);
+        }
+        "PTR" => {
+            fix_bits(rec, "OPT_FLAG", 0, 0b0000_0010, spec, "reserved bit 1 must be 1", rep);
+            not_executed_parm(rec, rep);
+        }
+        "MPR" => {
+            fix_bits(rec, "TEST_FLG", 0b0000_0010, 0, spec, "bit 1 is reserved and must be 0", rep);
+            not_executed_parm(rec, rep);
+        }
+        "FTR" => {
+            fix_bits(rec, "TEST_FLG", 0b0000_0010, 0, spec, "bit 1 is reserved and must be 0", rep);
+            fix_bits(rec, "OPT_FLAG", 0, 0b1100_0000, spec, "reserved bits 6-7 must be 1", rep);
+            fix_dn(rec, "FAIL_PIN", rep);
+            fix_dn(rec, "SPIN_MAP", rep);
+        }
+        _ => {}
+    }
+}
+
+/// "If the PTR is not associated with a test execution, bit 4 of TEST_FLG must be set and PARM_FLG must be zero."
+fn not_executed_parm(rec: &mut Rec, rep: &mut Report) {
+    let spec = rec.def.unwrap().spec;
+    if let (Some(t), Some(p)) = (rec.u("TEST_FLG"), rec.u("PARM_FLG")) {
+        if t & 0x10 != 0 && p != 0 {
+            note(rep, rec, Some("PARM_FLG"), spec, Severity::Warning, "test not executed (TEST_FLG bit 4) but PARM_FLG is not zero".into(), Action::Corrected, Some("PARM_FLG set to 0".into()));
+            rec.set("PARM_FLG", Val::B(vec![0]));
+            rec.repaired = true;
+        }
+    }
+}
+
+/// "Unused bits at the high order end of the last byte must be zero" (V4 p.9).
+fn fix_dn(rec: &mut Rec, field: &str, rep: &mut Report) {
+    let spec = rec.def.unwrap().spec;
+    if let Some(Val::D(bits, bytes)) = rec.get(field).cloned() {
+        if bits % 8 != 0 {
+            if let Some(last) = bytes.last() {
+                let keep = (1u16 << (bits % 8)) as u8 - 1;
+                if last & !keep != 0 {
+                    let mut nb = bytes.clone();
+                    *nb.last_mut().unwrap() &= keep;
+                    note(rep, rec, Some(field), spec, Severity::Warning, "unused high bits of the last byte are not zero".into(), Action::Corrected, Some("cleared".into()));
+                    rec.set(field, Val::D(bits, nb));
+                    rec.repaired = true;
+                }
+            }
+        }
+    }
+}
+
+pub struct Options {
+    /// Create records the spec requires but the file lacks (FAR, MIR, PCR, MRR, PIR/PRR and WIR/WRR partners).
+    pub synthesise: bool,
+    /// Drop records whose type the spec does not define.
+    pub drop_unknown: bool,
+    /// Write an Audit Trail Record when anything was changed. The value is MOD_TIM.
+    pub audit_time: Option<u32>,
+    pub tool_name: String,
+    /// Output format; `None` keeps the input's format.
+    pub to: Option<crate::Format>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { synthesise: true, drop_unknown: false, audit_time: None, tool_name: format!("stdf-repair {}", env!("CARGO_PKG_VERSION")), to: None }
+    }
+}
+
+fn new_rec(name: &str) -> Rec {
+    Rec::blank(by_name(name).expect("record in table"))
+}
+
+fn syn(rep: &mut Report, rec: &Rec, spec: &str, problem: &str, detail: &str) {
+    rep.add(Severity::Error, None, &rec.name(), None, spec, problem, Action::Synthesised, Some(detail.to_string()));
+}
+
+const SPEC_ORDER: &str = "STDF V4 p.14";
+
+fn is_initial(name: &str) -> bool {
+    matches!(name, "FAR" | "ATR" | "VUR" | "MIR" | "RDR" | "SDR")
+}
+
+/// Put the records in the order the spec requires and make the pairs and the required records complete.
+pub fn repair_sequence(mut recs: Vec<Rec>, order: Order, opts: &Options, rep: &mut Report) -> Vec<Rec> {
+    let spec_ord = SPEC_ORDER;
+
+    // Unknown types.
+    if opts.drop_unknown {
+        let before = recs.len();
+        recs.retain(|r| r.def.is_some() || r.typ >= 200 || r.sub >= 200);
+        if recs.len() != before {
+            rep.records_dropped += (before - recs.len()) as u64;
+            rep.add(Severity::Warning, None, "-", None, "STDF V4 p.6-7", format!("{} record(s) of undefined type dropped", before - recs.len()), Action::Dropped, None);
+        }
+    }
+
+    // ---- FAR: exactly one, first --------------------------------------------------------------------------------
+    let cpu = if order == Order::Be { 1 } else { 2 };
+    let mut far_at: Vec<usize> = recs.iter().enumerate().filter(|(_, r)| r.is("FAR")).map(|(i, _)| i).collect();
+    if far_at.is_empty() {
+        let mut f = new_rec("FAR");
+        f.set("CPU_TYPE", Val::U(cpu));
+        f.set("STDF_VER", Val::U(4));
+        syn(rep, &f, "STDF V4 p.14, p.16", "the file has no FAR (the first record must be a FAR)", &format!("CPU_TYPE {cpu} from the byte order, STDF_VER 4"));
+        recs.insert(0, f);
+        rep.records_synthesised += 1;
+    } else {
+        // Extra FARs.
+        for &i in far_at.iter().skip(1).rev() {
+            rep.add(Severity::Error, Some(recs[i].at), "FAR", None, "STDF V4 p.14", "more than one FAR in the file", Action::Dropped, Some("only the first is kept".into()));
+            recs.remove(i);
+            rep.records_dropped += 1;
+        }
+        far_at.truncate(1);
+        if far_at[0] != 0 {
+            let r = recs.remove(far_at[0]);
+            rep.add(Severity::Error, Some(r.at), "FAR", None, "STDF V4 p.14, p.16", "the FAR is not the first record", Action::Moved, Some("moved to the start".into()));
+            recs.insert(0, r);
+            recs[0].repaired = true;
+        }
+        if recs[0].u("CPU_TYPE").map(|c| c == 1 || c == 2) == Some(true) && recs[0].u("CPU_TYPE") != Some(cpu) {
+            // Already reported while detecting the byte order; make the record agree.
+            recs[0].set("CPU_TYPE", Val::U(cpu));
+            recs[0].repaired = true;
+        }
+    }
+
+    // ---- Initial sequence: FAR, ATRs, VUR, MIR, RDR, SDRs --------------------------------------------------------
+    let uses_2007 = recs.iter().any(|r| r.def.map(|d| d.since == Since::V4_2007 && d.name != "VUR").unwrap_or(false));
+    if uses_2007 && !recs.iter().any(|r| r.is("VUR")) && opts.synthesise {
+        let mut v = new_rec("VUR");
+        v.set("UPD_NAM", Val::C(b"V4-2007".to_vec()));
+        syn(rep, &v, "STDF V4-2007 p.27-28", "the file holds V4-2007 records but has no VUR", "UPD_NAM \"V4-2007\"");
+        recs.insert(1, v);
+        rep.records_synthesised += 1;
+    }
+    if !recs.iter().any(|r| r.is("MIR")) && opts.synthesise {
+        let m = new_rec("MIR");
+        syn(rep, &m, "STDF V4 p.14, p.18", "the file has no MIR", "required fields hold placeholders; they are not data from the lot");
+        recs.insert(1, m);
+        rep.records_synthesised += 1;
+    }
+
+    let take = take_name;
+
+    let far = recs.remove(0);
+    let atrs = take(&mut recs, "ATR");
+    let vurs = take(&mut recs, "VUR");
+    let mut mirs = take(&mut recs, "MIR");
+    let mut rdrs = take(&mut recs, "RDR");
+    let sdrs = take(&mut recs, "SDR");
+    let rest = std::mem::take(&mut recs);
+
+    // Exactly one MIR, one RDR, and at most one VUR.
+    let mir_extra = mirs.split_off(mirs.len().min(1));
+    for r in &mir_extra {
+        rep.add(Severity::Error, Some(r.at), "MIR", None, "STDF V4 p.18, p.14", "more than one MIR in the file", Action::Dropped, Some("only the first is kept".into()));
+        rep.records_dropped += 1;
+    }
+    let rdr_extra = rdrs.split_off(rdrs.len().min(1));
+    for r in &rdr_extra {
+        rep.add(Severity::Error, Some(r.at), "RDR", None, "STDF V4 p.32", "more than one RDR in the file (one per data stream)", Action::Dropped, Some("only the first is kept".into()));
+        rep.records_dropped += 1;
+    }
+    let mut vurs = vurs;
+    let vur_extra = vurs.split_off(vurs.len().min(1));
+    for r in &vur_extra {
+        rep.add(Severity::Error, Some(r.at), "VUR", None, "STDF V4-2007 p.28", "more than one VUR", Action::Dropped, Some("only the first is kept".into()));
+        rep.records_dropped += 1;
+    }
+
+    // Report moves: compare the original order of the initial records with the required one.
+    let mut out: Vec<Rec> = Vec::with_capacity(rest.len() + 8);
+    out.push(far);
+    out.extend(atrs);
+    out.extend(vurs);
+    out.extend(mirs);
+    out.extend(rdrs);
+    out.extend(sdrs);
+    let initial_len = out.len();
+    out.extend(rest);
+
+    // Records that were not in the initial sequence but sat before a MIR need no special handling: they follow it now.
+    // Order of initial records versus the input is reported through their offsets.
+    let mut last_at = 0u64;
+    for r in out.iter().take(initial_len) {
+        if !r.synthesised {
+            if r.at < last_at {
+                rep.add(Severity::Error, Some(r.at), &r.name(), None, spec_ord, "record is out of place in the initial sequence (FAR, ATRs, VUR, MIR, RDR, SDRs)", Action::Moved, None);
+            }
+            last_at = last_at.max(r.at);
+        }
+    }
+    // Any record other than the initial ones that sat before the MIR in the input.
+    if let Some(mir_at) = out.iter().skip(1).find(|r| r.is("MIR")).map(|r| r.at) {
+        for r in out.iter().skip(initial_len) {
+            if !r.synthesised && r.at < mir_at && !is_initial(&r.name()) {
+                rep.add(Severity::Error, Some(r.at), &r.name(), None, spec_ord, "record appears before the MIR; all other records follow the initial sequence", Action::Moved, None);
+            }
+        }
+    }
+    let mut recs = out;
+
+    // SDR site groups are unique.
+    let mut seen: HashMap<(u64, u64), u64> = HashMap::new();
+    for r in recs.iter().filter(|r| r.is("SDR")) {
+        let k = (r.u("HEAD_NUM").unwrap_or(0), r.u("SITE_GRP").unwrap_or(0));
+        if let Some(prev) = seen.insert(k, r.at) {
+            let _ = prev;
+            rep.add(Severity::Warning, Some(r.at), "SDR", Some("SITE_GRP"), "STDF V4 p.33", format!("SITE_GRP {} is described by more than one SDR", k.1), Action::Kept, None);
+        }
+    }
+
+    // ---- MRR: exactly one, last; PCR: at least one ---------------------------------------------------------------
+    let mut mrrs = take(&mut recs, "MRR");
+    if mrrs.len() > 1 {
+        let n = mrrs.len() - 1;
+        for r in mrrs.drain(..n) {
+            rep.add(Severity::Error, Some(r.at), "MRR", None, "STDF V4 p.21", "more than one MRR in the file", Action::Dropped, Some("only the last is kept".into()));
+            rep.records_dropped += 1;
+        }
+    }
+    let mrr_moved = mrrs.first().map(|m| recs.iter().any(|r| !r.synthesised && r.at > m.at)).unwrap_or(false);
+    if mrr_moved {
+        let m = &mrrs[0];
+        rep.add(Severity::Error, Some(m.at), "MRR", None, "STDF V4 p.21", "records follow the MRR; it must be the last record", Action::Moved, Some("moved to the end".into()));
+    }
+
+    // PIR/PRR and WIR/WRR pairing on the data records.
+    pair_parts(&mut recs, opts, rep);
+    pair_wafers(&mut recs, opts, rep);
+
+    if !recs.iter().any(|r| r.is("PCR")) && opts.synthesise {
+        let n = recs.iter().filter(|r| r.is("PRR")).count() as u64;
+        let mut p = new_rec("PCR");
+        p.set("HEAD_NUM", Val::U(255));
+        p.set("SITE_NUM", Val::U(255));
+        p.set("PART_CNT", Val::U(n));
+        for f in ["RTST_CNT", "ABRT_CNT", "GOOD_CNT", "FUNC_CNT"] {
+            p.set(f, Val::U(0xFFFF_FFFF));
+        }
+        syn(rep, &p, "STDF V4 p.22", "the file has no PCR (at least one is required)", &format!("summary PCR (head 255); PART_CNT {n} counted from the PRRs, the other counts marked missing"));
+        rep.records_synthesised += 1;
+        recs.push(p);
+    }
+    if mrrs.is_empty() && opts.synthesise {
+        let m = new_rec("MRR");
+        syn(rep, &m, "STDF V4 p.21", "the file has no MRR", "FINISH_T 0 (the spec's missing time)");
+        rep.records_synthesised += 1;
+        mrrs.push(m);
+    }
+    recs.extend(mrrs);
+
+    // WCR: one per file.
+    let wcrs: Vec<u64> = recs.iter().filter(|r| r.is("WCR")).map(|r| r.at).collect();
+    for at in wcrs.iter().skip(1) {
+        rep.add(Severity::Warning, Some(*at), "WCR", None, "STDF V4 p.39", "more than one WCR in the file (one per file)", Action::Kept, None);
+    }
+
+    // PMR indexes are never reused.
+    let mut pmr: HashMap<u64, u64> = HashMap::new();
+    for r in recs.iter().filter(|r| r.is("PMR")) {
+        if let Some(i) = r.u("PMR_INDX") {
+            if pmr.insert(i, r.at).is_some() {
+                rep.add(Severity::Error, Some(r.at), "PMR", Some("PMR_INDX"), "STDF V4 p.27", format!("PMR_INDX {i} is used by more than one PMR"), Action::Kept, None);
+            }
+        }
+    }
+
+    recs
+}
+
+fn take_name(recs: &mut Vec<Rec>, name: &str) -> Vec<Rec> {
+    let mut taken = Vec::new();
+    let mut keep = Vec::with_capacity(recs.len());
+    for r in recs.drain(..) {
+        if r.is(name) {
+            taken.push(r);
+        } else {
+            keep.push(r);
+        }
+    }
+    *recs = keep;
+    taken
+}
+
+fn site_key(r: &Rec) -> (u64, u64) {
+    (r.u("HEAD_NUM").unwrap_or(0), r.u("SITE_NUM").unwrap_or(0))
+}
+
+fn pair_parts(recs: &mut Vec<Rec>, opts: &Options, rep: &mut Report) {
+    if !opts.synthesise {
+        return;
+    }
+    let mut open: HashMap<(u64, u64), u64> = HashMap::new();
+    // Where the first test record of a part with no PIR sits in `out`, so the missing PIR can go in front of it.
+    let mut orphan: HashMap<(u64, u64), usize> = HashMap::new();
+    let mut out: Vec<Rec> = Vec::with_capacity(recs.len());
+    for r in recs.drain(..) {
+        if r.is("PIR") {
+            let k = site_key(&r);
+            if open.remove(&k).is_some() {
+                out.push(closing_prr(k, rep, "a new PIR for the same head and site starts while the previous part has no PRR"));
+            }
+            orphan.remove(&k);
+            open.insert(k, r.at);
+        } else if r.is("PRR") {
+            let k = site_key(&r);
+            if open.remove(&k).is_none() {
+                let mut p = new_rec("PIR");
+                p.set("HEAD_NUM", Val::U(k.0));
+                p.set("SITE_NUM", Val::U(k.1));
+                rep.add(Severity::Error, None, "PIR", None, "STDF V4 p.40", format!("PRR for head {} site {} has no PIR", k.0, k.1), Action::Synthesised, Some("PIR added in front of the part's first record".into()));
+                rep.records_synthesised += 1;
+                let at = orphan.remove(&k).unwrap_or(out.len());
+                out.insert(at, p);
+                for v in orphan.values_mut() {
+                    if *v >= at {
+                        *v += 1;
+                    }
+                }
+            }
+        } else if matches!(r.name().as_str(), "PTR" | "MPR" | "FTR") {
+            let k = site_key(&r);
+            let default_only = r.is("PTR") && r.u("TEST_FLG").map(|f| f & 0x10 != 0).unwrap_or(false);
+            if !open.contains_key(&k) && !default_only {
+                orphan.entry(k).or_insert(out.len());
+            }
+        }
+        out.push(r);
+    }
+    // Parts still open at the end of the data.
+    let mut left: Vec<_> = open.into_keys().collect();
+    left.sort();
+    for k in left {
+        out.push(closing_prr(k, rep, "the PIR is never closed by a PRR"));
+    }
+    for (k, _) in orphan {
+        rep.add(Severity::Warning, None, "-", None, "STDF V4 p.45, p.51, p.55", format!("test records for head {} site {} are outside any PIR/PRR pair and no PRR follows", k.0, k.1), Action::Kept, None);
+    }
+    *recs = out;
+}
+
+fn closing_prr(k: (u64, u64), rep: &mut Report, why: &str) -> Rec {
+    let mut p = new_rec("PRR");
+    p.set("HEAD_NUM", Val::U(k.0));
+    p.set("SITE_NUM", Val::U(k.1));
+    // Bit 2: abnormal end of testing; bit 4: no pass/fail indication (V4 p.42).
+    p.set("PART_FLG", Val::B(vec![0x14]));
+    p.set("SOFT_BIN", Val::U(65535));
+    p.set("X_COORD", Val::I(-32768));
+    p.set("Y_COORD", Val::I(-32768));
+    rep.add(
+        Severity::Error,
+        None,
+        "PRR",
+        None,
+        "STDF V4 p.40-42",
+        format!("head {} site {}: {why}", k.0, k.1),
+        Action::Synthesised,
+        Some("PRR added with 'abnormal end' and 'no pass/fail' flags; HARD_BIN 0 is a placeholder, not a bin result".into()),
+    );
+    rep.records_synthesised += 1;
+    p
+}
+
+fn pair_wafers(recs: &mut Vec<Rec>, opts: &Options, rep: &mut Report) {
+    if !opts.synthesise {
+        return;
+    }
+    let mut open: HashMap<u64, (u64, u64)> = HashMap::new(); // head -> (site_grp, prr count at WIR)
+    let mut prrs: HashMap<u64, u64> = HashMap::new(); // head -> PRRs seen
+    let mut out: Vec<Rec> = Vec::with_capacity(recs.len());
+    for r in recs.drain(..) {
+        if r.is("PRR") {
+            *prrs.entry(r.u("HEAD_NUM").unwrap_or(0)).or_default() += 1;
+        }
+        if r.is("WIR") {
+            let h = r.u("HEAD_NUM").unwrap_or(0);
+            if let Some((grp, base)) = open.remove(&h) {
+                let n = prrs.get(&h).copied().unwrap_or(0) - base;
+                out.push(closing_wrr(h, grp, n, rep, "a new WIR starts on the same head while the previous wafer has no WRR"));
+            }
+            open.insert(h, (r.u("SITE_GRP").unwrap_or(255), prrs.get(&h).copied().unwrap_or(0)));
+        } else if r.is("WRR") {
+            let h = r.u("HEAD_NUM").unwrap_or(0);
+            match open.remove(&h) {
+                None => {
+                    let mut w = new_rec("WIR");
+                    w.set("HEAD_NUM", Val::U(h));
+                    w.set("SITE_GRP", Val::U(r.u("SITE_GRP").unwrap_or(255)));
+                    w.set("START_T", Val::U(0));
+                    rep.add(Severity::Error, None, "WIR", None, "STDF V4 p.35", format!("WRR for head {h} has no WIR"), Action::Synthesised, Some("WIR added before the WRR, START_T 0 (missing)".into()));
+                    rep.records_synthesised += 1;
+                    out.push(w);
+                }
+                Some((grp, _)) => {
+                    if let Some(g) = r.u("SITE_GRP") {
+                        if g != grp {
+                            rep.add(Severity::Warning, Some(r.at), "WRR", Some("SITE_GRP"), "STDF V4 p.35-36", format!("SITE_GRP {g} differs from its WIR's {grp}; a WIR/WRR pair has the same HEAD_NUM and SITE_GRP"), Action::Kept, None);
+                        }
+                    }
+                }
+            }
+        }
+        out.push(r);
+    }
+    let mut left: Vec<_> = open.into_iter().collect();
+    left.sort();
+    for (h, (grp, base)) in left {
+        let n = prrs.get(&h).copied().unwrap_or(0) - base;
+        out.push(closing_wrr(h, grp, n, rep, "the WIR is never closed by a WRR"));
+    }
+    *recs = out;
+}
+
+fn closing_wrr(head: u64, grp: u64, parts: u64, rep: &mut Report, why: &str) -> Rec {
+    let mut w = new_rec("WRR");
+    w.set("HEAD_NUM", Val::U(head));
+    w.set("SITE_GRP", Val::U(grp));
+    w.set("FINISH_T", Val::U(0));
+    w.set("PART_CNT", Val::U(parts));
+    for f in ["RTST_CNT", "ABRT_CNT", "GOOD_CNT", "FUNC_CNT"] {
+        w.set(f, Val::U(0xFFFF_FFFF));
+    }
+    rep.add(
+        Severity::Error,
+        None,
+        "WRR",
+        None,
+        "STDF V4 p.35-37",
+        format!("head {head}: {why}"),
+        Action::Synthesised,
+        Some(format!("WRR added; PART_CNT {parts} counted from the PRRs, other counts missing, FINISH_T 0 (missing)")),
+    );
+    rep.records_synthesised += 1;
+    w
+}
+
+/// Run every check and repair. Returns the records to write.
+pub fn repair(recs: Vec<Rec>, order: Order, opts: &Options, rep: &mut Report) -> Vec<Rec> {
+    let mut recs = recs;
+    for r in recs.iter_mut() {
+        crate::record::complete(r, rep);
+        check_values(r, rep);
+    }
+    let mut recs = repair_sequence(recs, order, opts, rep);
+    // Audit trail: the spec's own record for "any operation that alters the contents of the file" (V4 p.17).
+    let changed = rep.issues.iter().any(|i| i.action.changes_file());
+    if changed {
+        if let Some(t) = opts.audit_time {
+            let n = rep.issues.iter().filter(|i| i.action.changes_file()).count();
+            let mut a = new_rec("ATR");
+            a.set("MOD_TIM", Val::U(t as u64));
+            a.set("CMD_LINE", Val::C(format!("{}: {} change(s); see the repair report", opts.tool_name, n).into_bytes()));
+            a.synthesised = true;
+            // The filter writes its ATR immediately after the FAR.
+            recs.insert(1, a);
+            rep.add(Severity::Info, None, "ATR", None, "STDF V4 p.17", "audit trail record added", Action::Synthesised, None);
+            rep.records_synthesised += 1;
+        }
+    }
+    recs
+}
