@@ -3,6 +3,9 @@
 Repairs incomplete or invalid STDF and ATDF test data files and writes a report of what was wrong. It can also convert
 between the two formats.
 
+Use it in your browser at <https://wafertools.github.io/stdf-repair/>: files are read on your computer and are never
+uploaded. See [In the browser](#in-the-browser).
+
 ```
 stdf-repair in.stdf -o out.stdf --report report.txt
 stdf-repair lot1.stdf lot2.atdf.gz -o fixed/ -j 8
