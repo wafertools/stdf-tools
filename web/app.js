@@ -234,7 +234,7 @@ function select(id, tab = 'Inspect', focus = true) {
   d.append(title, el('div', {}, el('span', { class: `badge b${info.exit_code}` }, HEALTH[info.exit_code]),
     `${info.format || ''} · ${size(file.size)}`));
   const readable = info.exit_code !== 2;
-  const names = readable ? ['Inspect', 'Repair', 'Records', 'Original'] : ['Inspect', 'Original'];
+  const names = readable ? ['Inspect', 'Repair', 'Records', 'Export', 'Original'] : ['Inspect', 'Original'];
   const tabs = tabset('Views of this file', names, names.includes(tab) ? tab : 'Inspect', `f${id}`, (name, panel, live) => {
     if (name === 'Inspect') panel.append(inspectView(entry));
     else if (name === 'Repair') panel.append(repairView(entry));
@@ -245,7 +245,8 @@ function select(id, tab = 'Inspect', focus = true) {
         panel.textContent = '';
         panel.append(el('p', { class: 'hint' }, 'Showing the repaired file.'), recordsView(id, entry));
       })();
-    } else if (name === 'Original') panel.append(originalView(file));
+    } else if (name === 'Export') exportView(entry, panel, live);
+    else if (name === 'Original') panel.append(originalView(file));
   });
   entry.show = (name) => tabs.open(name);
   d.append(tabs.list);
@@ -263,6 +264,7 @@ async function runRepair(entry) {
     entry.res.seconds = (performance.now() - t0) / 1000;
     entry.repairedWith = JSON.stringify(entry.opts);
     entry.bad = null;
+    entry.exp = null;
     const s = entry.res.report.summary || {};
     say(entry.res.fatal ? 'Repair failed: the file cannot be recovered.' : `Repair finished: ${plural(s.errors ?? 0, 'error')}, ${plural(s.warnings ?? 0, 'warning')}.`);
   } catch (err) {
@@ -342,6 +344,122 @@ function inspectView(entry) {
   return w;
 }
 
+// ---- Export ------------------------------------------------------------------------------------------------------
+const EXPORT_LIMIT = 1024 ** 3; // the CSV of all chosen tables together; above this the command-line program is the way
+const TABLES = [
+  ['parts', 'Parts', 'one row for each part'],
+  ['results', 'Results', 'one row for each test result'],
+  ['bins', 'Bins', 'one row for each bin'],
+  ['wafers', 'Wafers', 'one row for each wafer'],
+  ['lots', 'Lots', 'one row for each lot'],
+];
+
+// A CSV text as rows of cells (RFC 4180: quoted cells, doubled quotes, line breaks inside quotes).
+function parseCsv(text) {
+  const rows = [];
+  let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c;
+    } else if (c === '"') q = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n') { row.push(cell.replace(/\r$/, '')); rows.push(row); row = []; cell = ''; }
+    else cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+
+// About how many rows a table will have, from what Inspect counted (the repair can add a few).
+function roughRows(info, key) {
+  const f = info.files || [];
+  const sum = (g) => f.reduce((a, x) => a + g(x), 0);
+  return { parts: sum((x) => x.parts), results: sum((x) => (x.record_counts.PTR || 0) + (x.record_counts.FTR || 0) + (x.record_counts.MPR || 0)),
+    bins: sum((x) => x.hard_bins.length + x.soft_bins.length), wafers: sum((x) => x.wafers.length), lots: f.length }[key];
+}
+
+async function exportView(entry, panel, live) {
+  if (!entry.res) { panel.append(el('p', { class: 'dim' }, 'Repairing the file with the default options first…')); await runRepair(entry); }
+  if (!live()) return;
+  panel.textContent = '';
+  const { file, id } = entry;
+  entry.expChoice ??= { parts: true, results: false, bins: true, wafers: true, lots: true };
+  const choice = entry.expChoice;
+  const w = el('div');
+  w.append(el('p', { class: 'hint' }, entry.res.edited ? 'Using the repaired file with your edits.' : 'Using the repaired file. The options are on the Repair tab.'));
+  const boxes = TABLES.map(([key, label, what]) => {
+    const c = el('input', { type: 'checkbox' });
+    c.checked = choice[key];
+    c.addEventListener('change', () => { choice[key] = c.checked; go.disabled = !TABLES.some(([k]) => choice[k]); });
+    const n = roughRows(entry.info, key);
+    return el('label', { class: 'optrow' }, c, ` ${label}: ${what}`, el('span', { class: 'dim' }, ` (about ${num(n)} ${n === 1 ? 'row' : 'rows'})`));
+  });
+  const fmt = el('div', { role: 'group', 'aria-label': 'Format', class: 'seg' }, el('button', { type: 'button', 'aria-pressed': 'true' }, 'CSV'));
+  const out = el('div');
+  const go = el('button', { type: 'button', class: 'primary', onclick: async () => {
+    const chosen = TABLES.map(([k]) => k).filter((k) => choice[k]);
+    busy('Preparing the tables…');
+    try {
+      const m = await ask({ type: 'export', id, tables: chosen, maxBytes: EXPORT_LIMIT });
+      entry.exp = m.tables;
+    } catch (err) {
+      entry.exp = null;
+      out.textContent = '';
+      out.append(el('div', { class: 'notice', role: 'alert' }, String(err.message)));
+      busy('');
+      return;
+    }
+    busy('');
+    drawResult();
+    say(`Tables ready: ${entry.exp.map((t) => `${t.name} ${num(t.rows)} rows`).join(', ')}.`);
+    out.querySelector('h3')?.focus();
+  } }, 'Prepare tables');
+  go.disabled = !TABLES.some(([k]) => choice[k]);
+  w.append(el('fieldset', {}, el('legend', {}, 'Tables'), ...boxes,
+    el('label', { class: 'optrow' }, 'Format ', fmt),
+    el('p', { class: 'hint' }, 'Results are one row for each result. A row that holds a value the repair wrote has written_by_tool set to true, so a placeholder is never mistaken for a measurement. Times are the tester’s local time; no time zone is applied.')),
+    el('div', { class: 'actions' }, go), out);
+  panel.append(w);
+
+  const drawResult = () => {
+    out.textContent = '';
+    if (!entry.exp) return;
+    const tabs = entry.exp;
+    out.append(el('h3', { tabindex: '-1' }, 'Tables'),
+      table('Tables made', ['Table', 'Rows', 'Size', ''], tabs.map((t) => [t.name, num(t.rows), size(t.size), el('button', { type: 'button', class: 'small', 'aria-label': `Download ${t.name} as CSV`, onclick: () => downloadCsv(entry, t.name) }, 'Download CSV')]), [1, 2]));
+    if (tabs.length > 1) out.append(el('div', { class: 'actions' }, el('button', { type: 'button', class: 'primary', onclick: () => downloadZip(entry, tabs) }, 'Download all (zip)')));
+    const pick = el('select', { 'aria-label': 'Table to preview' }, ...tabs.map((t) => el('option', { value: t.name }, t.name)));
+    const prev = el('div');
+    const show = async () => {
+      const { text } = await ask({ type: 'export-preview', id, table: pick.value, lines: 20 });
+      const rows = parseCsv(text).filter((r) => r.length > 1 || r[0] !== '');
+      const head = rows[0] || [];
+      const mark = head.indexOf('written_by_tool');
+      prev.textContent = '';
+      prev.append(table(`First rows of ${pick.value}`, head, rows.slice(1).map((r) => r.map((c, i) => (i === mark && c === 'true' ? el('span', { class: 'mk' }, c) : c)))));
+    };
+    pick.addEventListener('change', show);
+    out.append(el('h3', {}, 'Preview'), el('label', { class: 'optrow' }, 'Table ', pick), prev, el('p', { class: 'hint' }, `The first 20 rows. The downloads hold all of them. The page makes at most ${size(EXPORT_LIMIT)} of CSV; for more, use stdf-tools export on the command line.`));
+    show();
+  };
+  drawResult();
+}
+
+async function downloadCsv(entry, tableName) {
+  const { bytes } = await ask({ type: 'export-bytes', id: entry.id, table: tableName });
+  save(new Blob([bytes], { type: 'text/csv' }), `${stem(entry.file.name)}.${tableName}.csv`);
+}
+
+async function downloadZip(entry, tabs) {
+  busy('Building the zip file…');
+  const out = [];
+  for (const t of tabs) out.push({ name: `${stem(entry.file.name)}.${t.name}.csv`, bytes: (await ask({ type: 'export-bytes', id: entry.id, table: t.name })).bytes });
+  busy('');
+  save(zip(out), `${stem(entry.file.name)}.tables.zip`);
+}
+
+
 // ---- Repair ------------------------------------------------------------------------------------------------------
 function repairView(entry) {
   const w = el('div');
@@ -417,6 +535,7 @@ function repairResult(entry) {
     actions.append(el('button', { type: 'button', onclick: async () => {
       if (!confirm('Undo every edit and go back to the repaired file?')) return;
       entry.bad = null;
+      entry.exp = null;
       Object.assign(res, await ask({ type: 'revert', id }));
       select(id, 'Records', false);
     } }, 'Revert all edits'));
@@ -504,6 +623,7 @@ async function applyNow(entry, id, piece, line, onError) {
     Object.assign(entry.res, await ask({ type: 'apply', id, piece, edits: line, opts: entry.opts }));
     entry.scroll = window.scrollY;
     entry.bad = null; // positions may have moved
+    entry.exp = null;
     select(id, 'Records', false);
   } catch (err) {
     onError(String(err.message).split('\n').map((l) => {

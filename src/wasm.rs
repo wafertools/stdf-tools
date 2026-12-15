@@ -5,6 +5,8 @@ use crate::record::Rec;
 use crate::inspect::{index_issues, resolve, Mark};
 use crate::report::{Action, Issue};
 use crate::{decompress, edit, inspect, repair_bytes, Format, Outcome};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 
 /// What `revert` brings back: the result as it was before the first edit.
@@ -83,6 +85,38 @@ impl Repaired {
             }
             None => "{\"total\":0,\"records\":[]}".into(),
         }
+    }
+
+    /// The tables of the repaired file (every piece, as files 1, 2, ...) as CSV, for the tables named in `tables` (comma
+    /// separated). Refuses when the CSV would pass `max_bytes`.
+    pub fn export_csv(&self, tables: &str, max_bytes: usize) -> Result<Tables, String> {
+        use crate::export::{export_records, Outputs, Table};
+        let wanted: Vec<Table> = tables.split(',').filter_map(|n| Table::from_name(n.trim())).collect();
+        if wanted.is_empty() {
+            return Err("no table chosen".into());
+        }
+        let bufs: Vec<Rc<RefCell<Vec<u8>>>> = wanted.iter().map(|_| Rc::new(RefCell::new(Vec::new()))).collect();
+        let used = Rc::new(Cell::new(0usize));
+        let mut out = Outputs::new(&wanted, |t| {
+            let k = wanted.iter().position(|&w| w == t).unwrap_or(0);
+            Ok(Box::new(Capped { buf: bufs[k].clone(), used: used.clone(), max: max_bytes }))
+        })
+        .map_err(|e| e.to_string())?;
+        for (k, g) in self.out.groups.iter().enumerate() {
+            let marked: std::collections::HashSet<usize> = self.marks[k].iter().map(|m| m.index).collect();
+            export_records(g, &self.datas[self.src[k]], self.out.order, &marked, k + 1, &mut out).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::OutOfMemory {
+                    format!("the tables would be larger than {} MB; use the command-line program for this file", max_bytes / 1_048_576)
+                } else {
+                    format!("cannot write the tables: {e}")
+                }
+            })?;
+        }
+        out.finish().map_err(|e| e.to_string())?;
+        let rows = wanted.iter().map(|&t| out.rows(t)).collect();
+        drop(out);
+        let bufs = bufs.into_iter().map(|b| Rc::try_unwrap(b).map(|c| c.into_inner()).unwrap_or_default()).collect();
+        Ok(Tables { names: wanted.iter().map(|t| t.name()).collect(), bufs, rows })
     }
 
     /// The record types of piece `i` with their counts, as `[[name, count], ...]`.
@@ -379,4 +413,66 @@ pub fn inspect(name: &str, data: &[u8], format: &str) -> Inspected {
         },
     };
     Inspected { json: s.to_json(), text: s.to_text() }
+}
+
+/// Writes into a shared buffer and stops with `OutOfMemory` when all the tables together pass `max`.
+struct Capped {
+    buf: Rc<RefCell<Vec<u8>>>,
+    used: Rc<Cell<usize>>,
+    max: usize,
+}
+
+impl std::io::Write for Capped {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        if self.used.get() + b.len() > self.max {
+            return Err(std::io::Error::new(std::io::ErrorKind::OutOfMemory, "too large"));
+        }
+        self.used.set(self.used.get() + b.len());
+        self.buf.borrow_mut().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// CSV tables made from a repaired file. Each table is copied out when asked for.
+#[wasm_bindgen]
+pub struct Tables {
+    names: Vec<&'static str>,
+    bufs: Vec<Vec<u8>>,
+    rows: Vec<u64>,
+}
+
+#[wasm_bindgen]
+impl Tables {
+    pub fn count(&self) -> usize {
+        self.names.len()
+    }
+    pub fn name(&self, i: usize) -> String {
+        self.names[i].to_string()
+    }
+    /// Data rows in table `i`, without the header.
+    pub fn rows(&self, i: usize) -> f64 {
+        self.rows[i] as f64
+    }
+    pub fn size(&self, i: usize) -> f64 {
+        self.bufs[i].len() as f64
+    }
+    pub fn bytes(&self, i: usize) -> Vec<u8> {
+        self.bufs[i].clone()
+    }
+    /// The header and the first `lines` rows, as text.
+    pub fn preview(&self, i: usize, lines: usize) -> String {
+        let b = &self.bufs[i];
+        let mut end = 0;
+        let mut seen = 0;
+        while end < b.len() && seen <= lines {
+            if b[end] == b'\n' {
+                seen += 1;
+            }
+            end += 1;
+        }
+        String::from_utf8_lossy(&b[..end]).into_owned()
+    }
 }

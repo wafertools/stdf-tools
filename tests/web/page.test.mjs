@@ -57,6 +57,7 @@ async function fresh() {
 }
 
 let compared = 0;
+let tablesCompared = 0;
 const files = readdirSync(inputs).filter((f) => /\.(stdf|atdf)$/.test(f)).sort();
 
 for (const name of files) {
@@ -80,7 +81,7 @@ for (const name of files) {
         await page.locator('[role=tabpanel] pre').waitFor();
         return;
       }
-      assert.deepEqual(await page.locator('[role=tab]').allInnerTexts(), ['Inspect', 'Repair', 'Records', 'Original']);
+      assert.deepEqual(await page.locator('[role=tab]').allInnerTexts(), ['Inspect', 'Repair', 'Records', 'Export', 'Original']);
 
       // Repair with the audit record off, so the bytes can be compared with the program's.
       await page.getByRole('tab', { name: 'Repair' }).click();
@@ -100,6 +101,19 @@ for (const name of files) {
 
       await page.getByRole('tab', { name: 'Records' }).click();
       await page.locator('[role=tabpanel] .rec').first().waitFor();
+      // Export: every table the page makes equals the command-line program's file.
+      await page.getByRole('tab', { name: 'Export' }).click();
+      await page.getByLabel(/^\s*Results:/).check();
+      await page.getByRole('button', { name: 'Prepare tables' }).click();
+      await page.locator('#detail h3', { hasText: 'Tables' }).waitFor();
+      const exp = join(work, name + '.tables');
+      spawnSync(cli, ['export', path, '-o', exp], { encoding: 'utf8' });
+      const base = name.replace(/\.(stdf|atdf)$/, '');
+      for (const t of ['parts', 'results', 'bins', 'wafers', 'lots']) {
+        const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: `Download ${t} as CSV` }).click()]);
+        assert.ok(Buffer.compare(readFileSync(await dl.path()), readFileSync(join(exp, `${base}.${t}.csv`))) === 0, `${t}: the page and the program wrote different tables`);
+        tablesCompared++;
+      }
       await page.getByRole('tab', { name: 'Original' }).click();
       await page.locator('[role=tabpanel] pre').waitFor();
       await page.getByRole('tab', { name: 'Inspect' }).click();
@@ -124,7 +138,7 @@ test('tabs follow the keyboard pattern', async () => {
   await page.keyboard.press('Home');
   assert.equal(await page.locator('[role=tab][aria-selected=true]').innerText(), 'Inspect');
   // Only the selected tab is in the tab order.
-  assert.deepEqual(await page.locator('[role=tab]').evaluateAll((t) => t.map((x) => x.tabIndex)), [0, -1, -1, -1]);
+  assert.deepEqual(await page.locator('[role=tab]').evaluateAll((t) => t.map((x) => x.tabIndex)), [0, -1, -1, -1, -1]);
   await page.close();
   assert.deepEqual(problems, []);
 });
@@ -169,6 +183,10 @@ test('a changed option marks the result out of date', async () => {
 
 test('the byte comparison ran for the single-file examples', () => {
   assert.ok(compared >= 25, `only ${compared} files were compared byte for byte`);
+});
+
+test('the tables were compared for the readable examples', () => {
+  assert.ok(tablesCompared >= 5 * 25, `only ${tablesCompared} tables were compared`);
 });
 
 test.after(async () => {

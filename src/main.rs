@@ -8,6 +8,7 @@ stdf-tools: repair incomplete or invalid STDF files and report what was wrong
 
 usage: stdf-tools [repair] INPUT... [-o OUTPUT|DIR] [options]
        stdf-tools inspect INPUT... [--json] [--format FMT]   read-only summary; writes nothing
+       stdf-tools export INPUT... -o DIR [--to csv] [--tables LIST]   tables of parts, results, bins, wafers, lots
 
   -o, --output PATH     repaired file (one input) or directory (several inputs)
       --report FILE     write the text report here (one input) or into DIR (several); default: print to stderr
@@ -282,6 +283,136 @@ fn inspect_main(args: Vec<String>) -> ExitCode {
     ExitCode::from(worst as u8)
 }
 
+const EXPORT_USAGE: &str = "\
+stdf-tools export: write the tables of STDF or ATDF files as CSV
+
+usage: stdf-tools export INPUT... -o DIR [options]
+
+  -o, --output DIR      folder for the tables; made if it does not exist (required)
+      --to FMT          csv (the only format so far)
+      --tables LIST     comma-separated: parts,results,bins,wafers,lots (default: all)
+      --format FMT      stdf | atdf | auto (default auto: decided from content)
+  -h, --help
+
+Each input writes NAME.parts.csv, NAME.results.csv and so on. The tables come from the file as repaired with the default
+options (the input is not changed). A row holding a value the repair wrote has written_by_tool = true. Results are one row
+for each result. Times are the tester's local time; no time zone is applied.
+
+exit status: 0 clean, 1 the file needed repair first, 2 a file could not be read";
+
+/// `stdf-tools export`: the tables of each input as CSV files.
+fn export_main(args: Vec<String>) -> ExitCode {
+    use stdf_tools::export::{export_bytes, Outputs, Table};
+    let (mut inputs, mut dir, mut format) = (Vec::<PathBuf>::new(), None::<PathBuf>, None);
+    let mut tables: Vec<Table> = Table::ALL.to_vec();
+    let mut it = args.into_iter();
+    let fail = |m: String| {
+        eprintln!("stdf-tools export: {m}\n\n{EXPORT_USAGE}");
+        ExitCode::from(2)
+    };
+    while let Some(s) = it.next() {
+        match s.as_str() {
+            "-h" | "--help" => {
+                println!("{EXPORT_USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            "-o" | "--output" => match it.next() {
+                Some(v) => dir = Some(v.into()),
+                None => return fail("--output needs a folder".into()),
+            },
+            "--to" => match it.next().as_deref() {
+                Some("csv") => {}
+                Some("parquet") => return fail("parquet is not available yet; use csv".into()),
+                o => return fail(format!("unknown format {}", o.unwrap_or("(none)"))),
+            },
+            "--tables" => match it.next() {
+                Some(list) => {
+                    let mut t = Vec::new();
+                    for n in list.split(',') {
+                        match Table::from_name(n.trim()) {
+                            Some(x) => t.push(x),
+                            None => return fail(format!("unknown table {n}")),
+                        }
+                    }
+                    tables = t;
+                }
+                None => return fail("--tables needs a list".into()),
+            },
+            "--format" => {
+                format = match it.next().as_deref() {
+                    Some("stdf") => Some(Format::Stdf),
+                    Some("atdf") => Some(Format::Atdf),
+                    Some("auto") => None,
+                    o => return fail(format!("unknown format {}", o.unwrap_or("(none)"))),
+                }
+            }
+            f if f.starts_with('-') && f.len() > 1 => return fail(format!("unknown option {f}")),
+            _ => inputs.push(s.into()),
+        }
+    }
+    let Some(dir) = dir else { return fail("no output folder (-o DIR)".into()) };
+    if inputs.is_empty() {
+        return fail("no input file".into());
+    }
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!("stdf-tools export: cannot make {}: {e}", dir.display());
+        return ExitCode::from(2);
+    }
+    let mut worst = 0;
+    for p in &inputs {
+        let raw = match std::fs::read(p) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("{}: cannot read: {e}", p.display());
+                worst = 2;
+                continue;
+            }
+        };
+        let data = match decompress(raw) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("{}: cannot decompress: {e}", p.display());
+                worst = 2;
+                continue;
+            }
+        };
+        let mut stem = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+        for ext in [".gz", ".bz2", ".stdf", ".atdf", ".std", ".atd"] {
+            if let Some(s) = stem.strip_suffix(ext) {
+                stem = s.to_string();
+            }
+        }
+        let opened = Outputs::new(&tables, |t| {
+            let f = std::fs::File::create(dir.join(format!("{stem}.{}.csv", t.name())))?;
+            Ok(Box::new(std::io::BufWriter::new(f)))
+        });
+        let mut out = match opened {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("{}: cannot write: {e}", p.display());
+                worst = 2;
+                continue;
+            }
+        };
+        match export_bytes(&p.display().to_string(), &data, format, &mut out) {
+            Err(e) => {
+                eprintln!("{}: {e}", p.display());
+                worst = 2;
+            }
+            Ok(x) if x.fatal.is_some() => {
+                eprintln!("{}: cannot be read: {}", p.display(), x.fatal.unwrap_or_default());
+                worst = 2;
+            }
+            Ok(x) => {
+                worst = worst.max(x.exit_code);
+                let rows: Vec<String> = tables.iter().map(|&t| format!("{} {}", x.rows[Table::ALL.iter().position(|&a| a == t).unwrap_or(0)], t.name())).collect();
+                println!("{}: {} file(s); rows: {}", p.display(), x.files, rows.join(", "));
+            }
+        }
+    }
+    ExitCode::from(worst as u8)
+}
+
 fn main() -> ExitCode {
     // Subcommands: `inspect` is new; `repair` is the original behaviour and stays the default. A file that is really
     // called "inspect" or "repair" is taken as a file.
@@ -290,6 +421,7 @@ fn main() -> ExitCode {
         if !Path::new(&first).exists() {
             match first.as_str() {
                 "inspect" => return inspect_main(argv.split_off(1)),
+                "export" => return export_main(argv.split_off(1)),
                 "repair" => {
                     argv.remove(0);
                     return real_main(argv);

@@ -115,6 +115,37 @@ always agree. An input that holds several files joined end to end gets one summa
 
 The exit code is the repair's: 0 clean, 1 repairable, 2 not readable. `--json` prints one object per input.
 
+## Exporting tables
+
+`stdf-tools export` writes the contents of a file as CSV tables for a spreadsheet, a database or a script.
+
+```
+stdf-tools export lot1.stdf -o tables/
+stdf-tools export lot1.stdf lot2.atdf.gz -o tables/ --tables parts,wafers
+```
+
+Each input writes one file for each table, named `NAME.parts.csv`, `NAME.results.csv` and so on.
+
+| Table     | One row for each | Main columns                                                                                 |
+| --------- | ---------------- | -------------------------------------------------------------------------------------------- |
+| `parts`   | part             | lot, wafer, head, site, part number in the file, part ID, x, y, hard and soft bin, pass or fail, test time |
+| `results` | test result      | part number, head, site, test number, type, name, text, result, units, limits, pass or fail, flags |
+| `bins`    | bin              | hard or soft, head, site, number, name, pass or fail, the count the file states and the count measured |
+| `wafers`  | wafer            | lot, wafer, head, start and finish, parts and good parts counted and as the file states them |
+| `lots`    | lot              | the lot, part type, job, tester and operator fields, start and finish times, disposition         |
+
+Every table starts with a `file` column (the number of the file when one input holds several files end to end), and `part_seq`
+joins `results` to `parts`. A multi-result record (MPR) gives one row for each value, numbered in `result_index`.
+
+The tables come from the file as repaired with the default options, so they are always valid, and the input is not changed.
+A row that holds a value the repair wrote (a placeholder, a default, a count it worked out) has `written_by_tool` set to
+`true`, so a placeholder is never mistaken for a measurement. Nothing else is converted: results are as the file stores them,
+a value the spec marks as missing is an empty cell, and times are the tester's local time with no time zone. When a test's
+later results leave out limits or units, the ones its first result stated are used (STDF V4 p.45). Test names come from the
+TSR; `test_text` is the PTR's own text.
+
+Results are written as they are read, so a very large file does not need its whole results table in memory.
+
 ## Several files in one
 
 An input that holds several files joined end to end (STDF or ATDF) is split. A new file starts at a second FAR that

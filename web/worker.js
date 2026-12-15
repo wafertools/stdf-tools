@@ -5,6 +5,9 @@ const ready = init();
 const results = new Map();
 // The bytes of each loaded file, kept here so a tab can act on a file without the page sending it again.
 const loaded = new Map();
+// The CSV tables made for each file, kept until the file's repaired version changes.
+const exported = new Map();
+const dropExport = (id) => { exported.get(id)?.free(); exported.delete(id); };
 
 function summary(id, r, extra = {}) {
   const sizes = Array.from({ length: r.piece_count() }, (_, i) => r.piece_size(i));
@@ -30,6 +33,7 @@ self.onmessage = async (e) => {
       const t0 = performance.now();
       const src = loaded.get(m.id);
       results.get(m.id)?.free();
+      dropExport(m.id);
       const r = repair(src.name, src.bytes, m.opts.format, m.opts.to, m.opts.synthesise, m.opts.dropUnknown, m.opts.dropUnclosed, m.opts.addAtr, Math.floor(Date.now() / 1000));
       results.set(m.id, r);
       self.postMessage({ ...summary(m.id, r, { seconds: (performance.now() - t0) / 1000 }), req: m.req });
@@ -52,16 +56,34 @@ self.onmessage = async (e) => {
       self.postMessage({ type: 'validated', id: m.id, req: m.req, ...out });
     } else if (m.type === 'apply') {
       const r = results.get(m.id);
+      dropExport(m.id);
       const t0 = performance.now();
       r.apply_edits(m.piece, m.edits, m.opts.synthesise, m.opts.dropUnknown, m.opts.dropUnclosed, m.opts.addAtr, Math.floor(Date.now() / 1000));
       self.postMessage({ ...summary(m.id, r, { seconds: (performance.now() - t0) / 1000 }), req: m.req });
     } else if (m.type === 'revert') {
       const r = results.get(m.id);
+      dropExport(m.id);
       r.revert();
       self.postMessage({ ...summary(m.id, r, { seconds: 0 }), req: m.req });
+    } else if (m.type === 'export') {
+      dropExport(m.id);
+      const t = results.get(m.id).export_csv(m.tables.join(','), m.maxBytes);
+      exported.set(m.id, t);
+      const n = t.count();
+      self.postMessage({ type: 'exported', id: m.id, req: m.req, tables: Array.from({ length: n }, (_, i) => ({ name: t.name(i), rows: t.rows(i), size: t.size(i) })) });
+    } else if (m.type === 'export-preview') {
+      const t = exported.get(m.id);
+      const i = Array.from({ length: t.count() }, (_, k) => t.name(k)).indexOf(m.table);
+      self.postMessage({ type: 'export-preview', id: m.id, req: m.req, text: t.preview(i, m.lines) });
+    } else if (m.type === 'export-bytes') {
+      const t = exported.get(m.id);
+      const i = Array.from({ length: t.count() }, (_, k) => t.name(k)).indexOf(m.table);
+      const bytes = t.bytes(i);
+      self.postMessage({ type: 'export-bytes', id: m.id, req: m.req, bytes }, [bytes.buffer]);
     } else if (m.type === 'free') {
       results.get(m.id)?.free();
       results.delete(m.id);
+      dropExport(m.id);
       loaded.delete(m.id);
     }
   } catch (err) {

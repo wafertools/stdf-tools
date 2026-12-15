@@ -5,6 +5,7 @@
 pub mod atdf;
 pub mod check;
 pub mod edit;
+pub mod export;
 pub mod flags;
 pub(crate) mod fold;
 pub mod inspect;

@@ -133,3 +133,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .counts b { margin-right: 4px; }
 @media (prefers-reduced-motion: reduce) { .rec.flash { animation: none; } }
 @media (forced-colors: active) { .health { border-left-color: CanvasText; } [role=tab][aria-selected="true"] { border-bottom-color: Highlight; } }
+
+.seg { display: inline-flex; vertical-align: middle; }
+.seg button { border-radius: 4px; }
+.seg button[aria-pressed="true"] { background: var(--bg-selected); border-color: var(--accent); }
