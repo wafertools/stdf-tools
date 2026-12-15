@@ -290,6 +290,37 @@ test('merge: another lot and the same wafer twice block it, in words', async () 
   assert.deepEqual(problems, []);
 });
 
+test('the colour theme is chosen, kept across a reload and applied before the page paints', async () => {
+  const { page, problems } = await fresh();
+  const bg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  assert.equal(await page.locator('#theme').inputValue(), 'auto');
+  const options = await page.locator('#theme option').count();
+  assert.equal(options, 16, 'Auto and fifteen themes');
+  await page.selectOption('#theme', 'nord');
+  assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'nord');
+  assert.equal(await bg(), 'rgb(46, 52, 64)');
+  assert.equal(await page.evaluate(() => document.querySelector('meta[name=theme-color]').content), '#2b303b', 'the window colour follows the theme');
+  await page.reload();
+  assert.equal(await page.locator('#theme').inputValue(), 'nord');
+  assert.equal(await bg(), 'rgb(46, 52, 64)');
+  // The saved theme is on <html> before any script of the page runs.
+  await page.addInitScript(() => {});
+  assert.equal(await page.evaluate(() => localStorage.getItem('stdf-tools:theme')), 'nord');
+  await page.selectOption('#theme', 'high-contrast');
+  assert.equal(await bg(), 'rgb(255, 255, 255)');
+  await page.selectOption('#theme', 'auto');
+  assert.equal(await page.evaluate(() => document.documentElement.hasAttribute('data-theme')), false);
+  // Every theme draws every screen without an error.
+  await upload(page, 'lot.stdf', lotFile('LOT9', [['W01', 6], ['W02', 5]]));
+  await page.locator('#detail h2').waitFor();
+  for (const t of await page.locator('#theme option').evaluateAll((os) => os.map((o) => o.value))) {
+    await page.selectOption('#theme', t);
+    for (const tab of ['Inspect', 'Repair', 'Records', 'Export', 'Split', 'Original']) await page.getByRole('tab', { name: tab }).click();
+  }
+  await page.close();
+  assert.deepEqual(problems, []);
+});
+
 test('a changed option marks the result out of date', async () => {
   const { page, problems } = await fresh();
   await page.setInputFiles('#pick', join(inputs, 'drop_PCR.stdf'));
@@ -299,7 +330,7 @@ test('a changed option marks the result out of date', async () => {
   await page.locator('#detail h3', { hasText: 'Result' }).waitFor();
   assert.equal(await page.locator('.stale').isHidden(), true);
   await page.getByLabel('Remove records with unknown types').check();
-  assert.equal(await page.locator('.stale').isVisible(), true);
+  await page.locator('.stale').waitFor({ state: 'visible' });
   await page.getByRole('button', { name: 'Repair again' }).click();
   await page.locator('#detail h3', { hasText: 'Result' }).waitFor();
   assert.equal(await page.locator('.stale').isHidden(), true);

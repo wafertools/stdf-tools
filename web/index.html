@@ -10,6 +10,15 @@
 <link rel="icon" href="assets/favicon-16.png" type="image/png" sizes="16x16">
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
 <meta name="theme-color" content="#262628">
+<script>
+  // Apply the saved theme before the first paint, so a reader who chose a theme other than the system's does not see the
+  // system's colours first. theme.js does the same again once the page has loaded.
+  try {
+    var saved = localStorage.getItem('stdf-tools:theme');
+    if (saved && saved !== 'auto' && /^[a-z-]+$/.test(saved)) document.documentElement.setAttribute('data-theme', saved);
+  } catch (e) { /* storage may be blocked; the page then follows the system */ }
+</script>
+<link rel="stylesheet" href="themes.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -19,6 +28,7 @@
   <span class="tag">STDF V4 and V4-2007, ATDF</span>
   <span class="grow"></span>
   <span class="private">Your files stay on this computer.</span>
+  <label>Colour theme <select id="theme"></select></label>
 </header>
 
 <main id="start">

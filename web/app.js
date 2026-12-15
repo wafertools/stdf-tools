@@ -1,6 +1,8 @@
 import { zip } from './zip.js';
+import { initTheme } from './theme.js';
 
 const $ = (id) => document.getElementById(id);
+initTheme($('theme'));
 const GB = 1024 ** 3;
 const worker = new Worker('./worker.js', { type: 'module' });
 let nextReq = 1;

@@ -173,6 +173,8 @@ for the parts it holds.
 
 The page has a **Split** tab for each file and a **Merge…** button above the file list.
 
+The page offers the same fifteen colour themes as tsmap, and Auto, which follows the system. The choice is kept in the browser. The colours are all in `web/themes.css`, and `tests/web/themes.test.mjs` measures every theme's text, accent, status and border colours against WCAG 2.1 AA.
+
 ## Several files in one
 
 An input that holds several files joined end to end (STDF or ATDF) is split. A new file starts at a second FAR that

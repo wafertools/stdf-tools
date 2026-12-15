@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "description": "Smoke and differential tests for the stdf-tools web page. Run `npm test` here after building the wasm module and the release binary (see README.md).",
-  "scripts": { "test": "node page.test.mjs" },
+  "scripts": { "test": "node themes.test.mjs && node page.test.mjs" },
   "devDependencies": { "playwright-core": "^1.65.2" }
 }

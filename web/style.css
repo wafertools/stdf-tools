@@ -1,21 +1,6 @@
-:root {
-  --bg: #2e2e31; --bg-bar: #262628; --bg-in: #37373b; --bg-hover: #343438; --line: #444; --text: #eee; --text2: #ccc;
-  --text3: #aaa; --accent: #89beff; --btn: #2f7de1; --btn-text: #fff; --err: #ff8f8f; --warn: #ffb066; --ok: #6fd48b;
-  --bg-selected: color-mix(in srgb, var(--accent) 26%, var(--bg)); --warn-bg: #2a1f00; --warn-line: #7a5a00; --mark: #3a2a00; --mark-line: #fa7;
-  color-scheme: dark;
-}
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: #f0f0f0; --bg-bar: #e4e4e4; --bg-in: #fff; --bg-hover: #ebebeb; --line: #c8c8c8; --text: #1b1b1b; --text2: #333;
-    --text3: #555; --accent: #0b5cc0; --btn: #1a63c4; --err: #a40000; --warn: #8a4500; --ok: #12692b;
-    --bg-selected: color-mix(in srgb, var(--accent) 20%, var(--bg));
-    --warn-bg: #fff4dd; --warn-line: #c58a00; --mark: #ffe9c2; --mark-line: #b05a00;
-    color-scheme: light;
-  }
-}
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; min-height: 100vh; }
-header { display: flex; align-items: center; gap: 10px; padding: 8px 16px; background: var(--bg-bar); border-bottom: 1px solid var(--line); }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 16px; background: var(--bg-bar); border-bottom: 1px solid var(--line); }
 header h1 { font-size: 16px; margin: 0; }
 .tag, .private { color: var(--text3); font-size: 13px; }
 .grow { flex: 1; }
@@ -29,7 +14,7 @@ legend { padding: 0 6px; color: var(--text2); }
 fieldset label { display: block; margin: 6px 0; }
 fieldset .row { display: flex; align-items: center; gap: 10px; }
 .hint { color: var(--text3); font-size: 13px; margin: 10px 0 0; }
-select, button { font: inherit; color: var(--text); background: var(--bg-in); border: 1px solid var(--line); border-radius: 4px; padding: 5px 10px; }
+select, button { font: inherit; color: var(--text); background: var(--bg-field); border: 1px solid var(--line); border-radius: 4px; padding: 5px 10px; }
 button { cursor: pointer; }
 button:hover { background: var(--bg-hover); }
 button.primary { background: var(--btn); border-color: var(--btn); color: var(--btn-text); }
@@ -44,7 +29,7 @@ aside ul { list-style: none; margin: 8px 0; padding: 0; }
 aside li button { width: 100%; text-align: left; margin: 0 0 6px; display: block; }
 aside li button[aria-current="true"] { border-color: var(--accent); background: var(--bg-selected); }
 aside li small { display: block; color: var(--text3); }
-aside li button[aria-current="true"] small { color: var(--text2); }
+aside li button[aria-current="true"] small { color: var(--text); }
 .badge { display: inline-block; padding: 0 8px; border-radius: 999px; font-size: 12px; border: 1px solid currentColor; margin-right: 6px; }
 .b0 { color: var(--ok); } .b1 { color: var(--warn); } .b2 { color: var(--err); }
 #detail h2 { margin: 0 0 4px; font-size: 18px; word-break: break-all; }
@@ -53,12 +38,12 @@ aside li button[aria-current="true"] small { color: var(--text2); }
 .summary b { display: block; font-size: 18px; }
 .summary span { color: var(--text3); font-size: 12px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
-[role=tablist] { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-top: 16px; }
+[role=tablist] { display: flex; gap: 4px; border-bottom: 1px solid var(--line-soft); margin-top: 16px; }
 [role=tab] { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; padding: 6px 14px; }
 [role=tab][aria-selected="true"] { border-bottom-color: var(--accent); color: var(--accent); }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th { text-align: left; color: var(--text3); font-weight: 600; position: sticky; top: 0; background: var(--bg); }
-td, th { padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+td, th { padding: 4px 8px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
 .sev-error { color: var(--err); } .sev-warning { color: var(--warn); } .sev-info { color: var(--text3); }
 .mono, pre { font-family: ui-monospace, 'Cascadia Code', 'Segoe UI Mono', monospace; font-size: 12.5px; }
 pre { background: var(--bg-in); border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow: auto; max-height: 70vh; margin: 8px 0; }
@@ -84,7 +69,7 @@ button.small { padding: 1px 8px; font-size: 12.5px; }
 .pencil { border: 0; background: none; color: var(--accent); padding: 0 4px; font-size: 13px; }
 .fields .ro { opacity: .75; }
 .editor { grid-column: 1 / -1; padding: 8px 10px; margin: 4px 0; border: 1px solid var(--accent); border-radius: 6px; background: var(--bg); }
-.editor .edit-in { width: 100%; font: inherit; font-family: ui-monospace, 'Cascadia Code', monospace; padding: 5px 8px; margin: 4px 0; border-radius: 6px; border: 1px solid var(--line); background: var(--bg-in); color: var(--text); }
+.editor .edit-in { width: 100%; font: inherit; font-family: ui-monospace, 'Cascadia Code', monospace; padding: 5px 8px; margin: 4px 0; border-radius: 6px; border: 1px solid var(--line); background: var(--bg-field); color: var(--text); }
 .editor .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .editor .err { color: var(--err); margin-top: 4px; }
 .notice.edited { background: color-mix(in srgb, var(--accent) 14%, transparent); border-color: var(--accent); }
@@ -94,7 +79,7 @@ button.small { padding: 1px 8px; font-size: 12.5px; }
 td button.link { text-align: left; padding: 0; text-decoration: underline; }
 .bar { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 4px 0; }
 .bar .pager { margin: 4px 0; }
-input.find { flex: 1; min-width: 180px; font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg-in); color: var(--text); }
+input.find { flex: 1; min-width: 180px; font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg-field); color: var(--text); }
 .fields mark { background: color-mix(in srgb, var(--accent) 35%, transparent); color: inherit; border-radius: 2px; }
 .fields > span.bad { outline: 2px solid var(--err, #c0392b); outline-offset: 2px; border-radius: 4px; background: color-mix(in srgb, var(--err, #c0392b) 14%, transparent); }
 .editor .bits { display: grid; gap: 2px; margin: 6px 0; font-size: 13px; }
@@ -138,3 +123,5 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .seg button { border-radius: 4px; }
 .seg button[aria-pressed="true"] { background: var(--bg-selected); border-color: var(--accent); }
 ul.plain { list-style: none; padding: 0; margin: 0; }
+header select { font-size: 13px; padding: 3px 8px; }
+header label { color: var(--text3); font-size: 13px; }
