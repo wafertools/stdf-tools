@@ -1,0 +1,6 @@
+stdf-repair report: input/drop_PTR1.stdf (STDF)
+============================================================
+records read 13   written 13   repaired 0   dropped 0   synthesised 0
+issues: 0 error, 0 warning, 0 info
+
+severity  position   record field      spec                   problem -> action

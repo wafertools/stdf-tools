@@ -116,6 +116,15 @@ fn out_path(a: &Args, input: &Path) -> Option<PathBuf> {
     }
 }
 
+fn numbered(p: &Path, n: usize) -> PathBuf {
+    let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let name = match p.extension() {
+        Some(e) => format!("{stem}_{n:03}.{}", e.to_string_lossy()),
+        None => format!("{stem}_{n:03}"),
+    };
+    p.with_file_name(name)
+}
+
 fn report_path(base: &Option<PathBuf>, a: &Args, input: &Path, ext: &str) -> Option<PathBuf> {
     let b = base.as_ref()?;
     if a.inputs.len() > 1 || b.is_dir() {
@@ -151,10 +160,15 @@ fn run_one(a: &Args, input: &Path) -> (i32, String, String) {
     let out = repair_bytes(&input.display().to_string(), &data, a.format, &opts);
     let code = out.report.exit_code();
     let text = out.report.to_text();
-    if let (Some(bytes), false) = (&out.output, a.dry_run) {
+    if !a.dry_run {
         if let Some(p) = out_path(a, input) {
-            if let Err(e) = std::fs::write(&p, bytes) {
-                return (2, format!("{}: cannot write {}: {e}", input.display(), p.display()), text);
+            let n = out.pieces.len();
+            for (i, bytes) in out.pieces.iter().enumerate() {
+                // Several files found in one input are written as NAME_001.ext, NAME_002.ext, ...
+                let target = if n > 1 { numbered(&p, i + 1) } else { p.clone() };
+                if let Err(e) = std::fs::write(&target, bytes) {
+                    return (2, format!("{}: cannot write {}: {e}", input.display(), target.display()), text);
+                }
             }
         }
     }
@@ -179,7 +193,7 @@ fn run_one(a: &Args, input: &Path) -> (i32, String, String) {
         r.records_synthesised,
         r.count(stdf_repair::report::Severity::Error),
         r.count(stdf_repair::report::Severity::Warning)
-    );
+    ) + &if out.pieces.len() > 1 { format!("; split into {} files", out.pieces.len()) } else { String::new() };
     (code, line, text)
 }
 

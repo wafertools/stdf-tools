@@ -1,0 +1,10 @@
+stdf-repair report: input/garbage_mid.stdf (STDF)
+============================================================
+records read 14   written 14   repaired 0   dropped 0   synthesised 0
+issues: 1 error, 0 warning, 0 info
+
+by record type (error / warning / info):
+  -      1 / 0 / 0
+
+severity  position   record field      spec                   problem -> action
+error     90         -      -          STDF V4 p.6            7 byte(s) between records are not a record -> dropped

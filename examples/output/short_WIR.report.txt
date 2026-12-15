@@ -1,0 +1,11 @@
+stdf-repair report: input/short_WIR.stdf (STDF)
+============================================================
+records read 14   written 14   repaired 1   dropped 0   synthesised 0
+issues: 0 error, 2 warning, 0 info
+
+by record type (error / warning / info):
+  WIR    0 / 2 / 0
+
+severity  position   record field      spec                   problem -> action
+warning   49         WIR    START_T    STDF V4 p.35           required field is missing -> defaulted (binary 0 is the spec's missing date/time (STDF V4 p.11))
+warning   49         WIR    -          STDF V4 p.35           1 optional field(s) sit before a field that had to be written -> defaulted (the spec's missing/invalid encoding was written for each (STDF V4 p.11))

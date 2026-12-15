@@ -160,8 +160,38 @@ fn unclosed_part_can_be_dropped_instead_of_closed() {
     let prr = recs.iter().position(|r| r[2] == 5 && r[3] == 20).unwrap();
     let data: Vec<u8> = recs.iter().enumerate().filter(|(i, _)| *i != prr).flat_map(|(_, r)| r.clone()).collect();
     let keep = repair_bytes("t", &data, Some(Format::Stdf), &Options::default());
-    assert!(keep.report.issues.iter().any(|i| i.rec == "PRR" && i.problem.contains("never closed")));
+    assert!(keep.report.issues.iter().any(|i| i.rec == "PRR" && i.action == stdf_repair::report::Action::Synthesised));
     let drop = repair_bytes("t", &data, Some(Format::Stdf), &Options { drop_unclosed_parts: true, ..Options::default() });
     assert!(drop.report.issues.iter().any(|i| i.rec == "PIR" && i.action == stdf_repair::report::Action::Dropped));
-    assert!(drop.output.unwrap().len() < keep.output.unwrap().len());
+    assert!(drop.report.issues.iter().any(|i| i.rec == "WRR" && i.field.as_deref() == Some("PART_CNT") && i.action == stdf_repair::report::Action::Corrected));
+    assert!(drop.report.issues.iter().any(|i| i.rec == "PCR" && i.field.as_deref() == Some("PART_CNT") && i.action == stdf_repair::report::Action::Corrected));
+    let out = drop.output.unwrap();
+    assert!(out.len() < keep.output.unwrap().len());
+    assert_idempotent("dropped part", &out);
+}
+
+#[test]
+fn files_joined_end_to_end_are_split() {
+    use stdf_repair::{repair_bytes, Format};
+    for e in [common::E::Le, common::E::Be] {
+        let one = common::valid_file(e);
+        let two: Vec<u8> = [one.clone(), one.clone()].concat();
+        let o = repair_bytes("t", &two, Some(Format::Stdf), &Options::default());
+        assert_eq!(o.pieces.len(), 2);
+        assert!(o.pieces.iter().all(|p| *p == one), "each piece is the original file");
+        assert_eq!(o.report.exit_code(), 0, "{:?}", o.report.issues.iter().filter(|i| i.action.changes_file()).collect::<Vec<_>>());
+        // The second file has lost its FAR: it still starts a new file at its MIR.
+        let far_len = common::valid_records(e)[0].len();
+        let no_far: Vec<u8> = [one.clone(), one[far_len..].to_vec()].concat();
+        let o = repair_bytes("t", &no_far, Some(Format::Stdf), &Options::default());
+        assert_eq!(o.pieces.len(), 2);
+        // Three files, the middle one cut short.
+        let cut = one[..one.len() - 30].to_vec();
+        let three: Vec<u8> = [one.clone(), cut, one.clone()].concat();
+        let o = repair_bytes("t", &three, Some(Format::Stdf), &Options::default());
+        assert!(o.pieces.len() >= 2, "{} pieces", o.pieces.len());
+        for p in &o.pieces {
+            assert_idempotent("split piece", p);
+        }
+    }
 }

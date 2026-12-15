@@ -1,0 +1,10 @@
+stdf-repair report: input/drop_PRR1.stdf (STDF)
+============================================================
+records read 13   written 14   repaired 0   dropped 0   synthesised 1
+issues: 1 error, 0 warning, 0 info
+
+by record type (error / warning / info):
+  PRR    1 / 0 / 0
+
+severity  position   record field      spec                   problem -> action
+error     -          PRR    -          STDF V4 p.40-42        head 1 site 1: the PIR is never closed by a PRR before the wafer or the summary records -> synthesised (PRR added with 'abnormal end' and 'no pass/fail' flags; HARD_BIN 0 is a placeholder, not a bin result)

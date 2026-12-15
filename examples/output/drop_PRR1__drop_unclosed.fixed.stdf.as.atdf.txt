@@ -1,0 +1,12 @@
+FAR:A|4|2|S
+MIR:LOT1|CHIP|prog|node|TST|22:13:20 14-NOV-2023|22:15:00 14-NOV-2023||P|1
+WIR:1|22:15:00 14-NOV-2023||W01
+PIR:1|2
+PTR:1001|1|2|2.5|P||leak
+PRR:1|2||1|P|1|1|4|4|||10
+WRR:1|22:16:40 14-NOV-2023|1|W01||0|0|2
+PCR:1||1|0|0|2
+HBR:||1|2|P
+SBR:||1|2|P
+MRR:22:18:20 14-NOV-2023
+output/drop_PRR1__drop_unclosed.fixed.stdf: clean - 11 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 0 warning

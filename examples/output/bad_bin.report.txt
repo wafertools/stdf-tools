@@ -1,0 +1,10 @@
+stdf-repair report: input/bad_bin.stdf (STDF)
+============================================================
+records read 14   written 14   repaired 0   dropped 0   synthesised 0
+issues: 1 error, 0 warning, 0 info
+
+by record type (error / warning / info):
+  PRR    1 / 0 / 0
+
+severity  position   record field      spec                   problem -> action
+error     90         PRR    HARD_BIN   STDF V4 p.41-42        HARD_BIN 40000 is above the legal maximum 32767 -> kept

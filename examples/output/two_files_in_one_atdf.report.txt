@@ -1,0 +1,10 @@
+stdf-repair report: input/two_files_in_one.atdf (ATDF)
+============================================================
+records read 34   written 34   repaired 0   dropped 0   synthesised 0
+issues: 0 error, 0 warning, 1 info
+
+by record type (error / warning / info):
+  FAR    0 / 0 / 1
+
+severity  position   record field      spec                   problem -> action
+info      18         FAR    -          STDF V4 p.14           file 2 starts here; the input holds several files joined end to end -> kept (written as a separate file)

@@ -265,6 +265,11 @@ pub fn parse(d: &[u8], rep: &mut Report) -> Result<Parsed, String> {
                 push(&mut recs, typ, sub, &d[body_start..p], order, pos, rep);
                 pos = p;
             }
+            (true, None) if end <= d.len() && decodes_cleanly(typ, sub, &d[body_start..end], order) => {
+                // The record is whole; what follows it is the damaged part and is handled on the next turn.
+                push(&mut recs, typ, sub, &d[body_start..end], order, pos, rep);
+                pos = end;
+            }
             (true, None) if end > d.len() || !boundary_ok(d, end, order) => {
                 // Nothing follows that looks like a record: the file ends inside this one.
                 let have = d.len() - body_start;

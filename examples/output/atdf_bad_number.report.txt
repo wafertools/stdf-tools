@@ -1,0 +1,10 @@
+stdf-repair report: input/atdf_bad_number.atdf (ATDF)
+============================================================
+records read 17   written 17   repaired 1   dropped 0   synthesised 0
+issues: 1 error, 0 warning, 0 info
+
+by record type (error / warning / info):
+  PTR    1 / 0 / 0
+
+severity  position   record field      spec                   problem -> action
+error     6          PTR    Test Result ATDF p.2-34 to 2-37    "abc" is not a decimal or floating point number -> dropped (treated as missing)

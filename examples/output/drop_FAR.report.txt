@@ -1,0 +1,11 @@
+stdf-repair report: input/drop_FAR.stdf (STDF)
+============================================================
+records read 13   written 14   repaired 0   dropped 0   synthesised 1
+issues: 1 error, 1 warning, 0 info
+
+by record type (error / warning / info):
+  FAR    1 / 1 / 0
+
+severity  position   record field      spec                   problem -> action
+warning   0          FAR    -          STDF V4 p.10           no FAR to give the byte order; it was inferred from how many record headers line up -> kept (Le)
+error     -          FAR    -          STDF V4 p.14, p.16     the file has no FAR (the first record must be a FAR) -> synthesised (CPU_TYPE 2 from the byte order, STDF_VER 4)

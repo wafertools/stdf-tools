@@ -1,0 +1,11 @@
+stdf-repair report: input/atdf_bad_time.atdf (ATDF)
+============================================================
+records read 17   written 17   repaired 1   dropped 0   synthesised 0
+issues: 1 error, 1 warning, 0 info
+
+by record type (error / warning / info):
+  MIR    1 / 1 / 0
+
+severity  position   record field      spec                   problem -> action
+error     2          MIR    Setup Time ATDF p.2-6 to 2-9      "8:00:00 1-FOO-2020" is not hh:mm:ss DD-MMM-YYYY -> dropped (treated as missing (STDF time 0))
+warning   2          MIR    SETUP_T    STDF V4 p.18-20        required field is missing -> defaulted (binary 0 is the spec's missing date/time (STDF V4 p.11))

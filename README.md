@@ -86,11 +86,23 @@ With several inputs the exit code is the highest of them. `--dry-run` reports wi
 
 Input may be gzip or bzip2 compressed (recognised from content).
 
+## Several files in one
+
+An input that holds several files joined end to end (STDF or ATDF) is split. A new file starts at a second FAR that
+follows the first file's MRR (or is followed by a MIR), or at a second MIR after an MRR. Each file is repaired on its own,
+with its own audit trail record, and written as `NAME_001.ext`, `NAME_002.ext` and so on. The report is one report for the
+input, with an info line where each file starts.
+
+## Examples
+
+`examples/` holds small damaged files, the repaired files and their reports, with a README that explains each one.
+`python3 examples/build.py` rebuilds all of it.
+
 ## What is not covered
 
 - PSR and STR records are framed and passed through; their contents are not checked.
 - STDF files with CPU_TYPE 0 (DEC floating point) are refused.
-- Several STDF streams joined end to end in one file are not split.
+- Files joined end to end must use one byte order; the order is taken from the first FAR.
 - V4-2007 records have no ATDF form, so they are dropped, with a report line, when converting to ATDF.
 - Where the specifications disagree or contain a typing mistake, the tool follows the clearer text and the report names
   the section. Two known cases: the V4-2007 WRR sub-type is printed as 10 and is 20; the STR table lists CYC_CNT twice.

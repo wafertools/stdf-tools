@@ -1,0 +1,12 @@
+stdf-repair report: input/short_PIR.stdf (STDF)
+============================================================
+records read 14   written 14   repaired 1   dropped 0   synthesised 0
+issues: 1 error, 0 warning, 0 info
+
+by record type (error / warning / info):
+  PIR    1 / 0 / 0
+
+NOTE: 1 value(s) are placeholders the spec has no missing-value encoding for. They are not measurements; each is marked 'placeholder' below.
+
+severity  position   record field      spec                   problem -> action
+error     63         PIR    SITE_NUM   STDF V4 p.40           required field is missing -> placeholder (1 is the value for a tester without parallel testing (STDF V4 p.40))

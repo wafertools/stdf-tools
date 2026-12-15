@@ -381,8 +381,9 @@ pub fn repair_sequence(mut recs: Vec<Rec>, order: Order, opts: &Options, rep: &m
     }
 
     // PIR/PRR and WIR/WRR pairing on the data records.
-    pair_parts(&mut recs, opts, rep);
+    let dropped = pair_parts(&mut recs, opts, rep);
     pair_wafers(&mut recs, opts, rep);
+    check_counts(&mut recs, &dropped, rep);
 
     if !recs.iter().any(|r| r.is("PCR")) && opts.synthesise {
         let n = recs.iter().filter(|r| r.is("PRR")).count() as u64;
@@ -442,9 +443,10 @@ fn site_key(r: &Rec) -> (u64, u64) {
     (r.u("HEAD_NUM").unwrap_or(0), r.u("SITE_NUM").unwrap_or(0))
 }
 
-fn pair_parts(recs: &mut Vec<Rec>, opts: &Options, rep: &mut Report) {
+fn pair_parts(recs: &mut Vec<Rec>, opts: &Options, rep: &mut Report) -> Vec<(u64, u64)> {
+    let mut dropped: Vec<(u64, u64)> = Vec::new();
     if !opts.synthesise {
-        return;
+        return dropped;
     }
     let mut open: HashMap<(u64, u64), u64> = HashMap::new();
     // Where the first test record of a part with no PIR sits in `out`, so the missing PIR can go in front of it.
@@ -457,13 +459,13 @@ fn pair_parts(recs: &mut Vec<Rec>, opts: &Options, rep: &mut Report) {
             left.sort();
             for k in left {
                 orphan.remove(&k);
-                close_part(k, &mut out, opts, rep, "the PIR is never closed by a PRR before the wafer or the summary records");
+                close_part(k, &mut out, opts, rep, &mut dropped, "the PIR is never closed by a PRR before the wafer or the summary records");
             }
         }
         if r.is("PIR") {
             let k = site_key(&r);
             if open.remove(&k).is_some() {
-                close_part(k, &mut out, opts, rep, "a new PIR for the same head and site starts while the previous part has no PRR");
+                close_part(k, &mut out, opts, rep, &mut dropped, "a new PIR for the same head and site starts while the previous part has no PRR");
             }
             orphan.remove(&k);
             open.insert(k, r.at);
@@ -496,22 +498,24 @@ fn pair_parts(recs: &mut Vec<Rec>, opts: &Options, rep: &mut Report) {
     let mut left: Vec<_> = open.into_keys().collect();
     left.sort();
     for k in left {
-        close_part(k, &mut out, opts, rep, "the PIR is never closed by a PRR");
+        close_part(k, &mut out, opts, rep, &mut dropped, "the PIR is never closed by a PRR");
     }
     for (k, _) in orphan {
         rep.add(Severity::Warning, None, "-", None, "STDF V4 p.45, p.51, p.55", format!("test records for head {} site {} are outside any PIR/PRR pair and no PRR follows", k.0, k.1), Action::Kept, None);
     }
     out.retain(|r| !r.dead);
     *recs = out;
+    dropped
 }
 
 /// Close a part that has no PRR: add a PRR that says so, or (with `drop_unclosed_parts`) drop the part's records.
-fn close_part(k: (u64, u64), out: &mut Vec<Rec>, opts: &Options, rep: &mut Report, why: &str) {
+fn close_part(k: (u64, u64), out: &mut Vec<Rec>, opts: &Options, rep: &mut Report, dropped: &mut Vec<(u64, u64)>, why: &str) {
     if !opts.drop_unclosed_parts {
         out.push(closing_prr(k, rep, why));
         return;
     }
     let Some(start) = out.iter().rposition(|r| r.is("PIR") && site_key(r) == k) else { return };
+    dropped.push(k);
     let mut n = 0;
     for r in out[start..].iter_mut() {
         if !r.dead && matches!(r.name().as_str(), "PIR" | "PTR" | "MPR" | "FTR") && site_key(r) == k {
@@ -629,6 +633,8 @@ fn closing_wrr(head: u64, grp: u64, parts: u64, rep: &mut Report, why: &str) -> 
 
 /// Run every check and repair. Returns the records to write.
 pub fn repair(recs: Vec<Rec>, order: Order, opts: &Options, rep: &mut Report) -> Vec<Rec> {
+    // Only this file's own issues count towards its audit trail record (several files may share one report).
+    let first_issue = rep.issues.len();
     let mut recs = recs;
     for r in recs.iter_mut() {
         crate::record::complete(r, rep);
@@ -636,10 +642,10 @@ pub fn repair(recs: Vec<Rec>, order: Order, opts: &Options, rep: &mut Report) ->
     }
     let mut recs = repair_sequence(recs, order, opts, rep);
     // Audit trail: the spec's own record for "any operation that alters the contents of the file" (V4 p.17).
-    let changed = rep.issues.iter().any(|i| i.action.changes_file());
+    let changed = rep.issues[first_issue..].iter().any(|i| i.action.changes_file());
     if changed {
         if let Some(t) = opts.audit_time {
-            let n = rep.issues.iter().filter(|i| i.action.changes_file()).count();
+            let n = rep.issues[first_issue..].iter().filter(|i| i.action.changes_file()).count();
             let mut a = new_rec("ATR");
             a.set("MOD_TIM", Val::U(t as u64));
             a.set("CMD_LINE", Val::C(format!("{}: {} change(s); see the repair report", opts.tool_name, n).into_bytes()));
@@ -651,4 +657,92 @@ pub fn repair(recs: Vec<Rec>, order: Order, opts: &Options, rep: &mut Report) ->
         }
     }
     recs
+}
+
+/// WRR and PCR part counts against the PRRs that are in the file (STDF V4 p.22, p.36). A count that is higher by exactly
+/// the number of parts this run dropped is lowered to match; any other difference is reported and left alone, because the
+/// file may count parts that were written to another file.
+fn check_counts(recs: &mut [Rec], dropped: &[(u64, u64)], rep: &mut Report) {
+    const MISSING: u64 = 0xFFFF_FFFF;
+    let prr_keys: Vec<(u64, u64)> = recs.iter().filter(|r| r.is("PRR")).map(site_key).collect();
+    let mut by_head_left: HashMap<u64, u64> = HashMap::new();
+    for k in dropped {
+        *by_head_left.entry(k.0).or_default() += 1;
+    }
+    let mut wafer_prrs: HashMap<u64, u64> = HashMap::new();
+    for r in recs.iter_mut() {
+        if r.is("WIR") {
+            wafer_prrs.insert(r.u("HEAD_NUM").unwrap_or(0), 0);
+        } else if r.is("PRR") {
+            *wafer_prrs.entry(r.u("HEAD_NUM").unwrap_or(0)).or_default() += 1;
+        } else if r.is("WRR") {
+            let h = r.u("HEAD_NUM").unwrap_or(0);
+            let actual = wafer_prrs.get(&h).copied().unwrap_or(0);
+            let Some(v) = r.u("PART_CNT").filter(|v| *v != MISSING) else { continue };
+            if v == actual {
+                continue;
+            }
+            let left = by_head_left.entry(h).or_default();
+            if v > actual && v - actual <= *left {
+                *left -= v - actual;
+                r.set("PART_CNT", Val::U(actual));
+                r.repaired = true;
+                rep.add(Severity::Warning, Some(r.at), "WRR", Some("PART_CNT"), "STDF V4 p.36", format!("PART_CNT {v} counted parts that were dropped; the wafer has {actual} PRR(s)"), Action::Corrected, Some(format!("set to {actual}")));
+            } else {
+                rep.add(Severity::Warning, Some(r.at), "WRR", Some("PART_CNT"), "STDF V4 p.36", format!("PART_CNT {v} but the wafer has {actual} PRR(s) for head {h}"), Action::Kept, None);
+            }
+        }
+    }
+    let mut left: Vec<(u64, u64)> = dropped.to_vec();
+    for r in recs.iter_mut().filter(|r| r.is("PCR")) {
+        let (h, st) = site_key(r);
+        let matches = |k: &(u64, u64)| (h == 255 || k.0 == h) && (st == 255 || k.1 == st);
+        let actual = prr_keys.iter().filter(|k| matches(k)).count() as u64;
+        let Some(v) = r.u("PART_CNT").filter(|v| *v != MISSING) else { continue };
+        if v == actual {
+            continue;
+        }
+        let mine: Vec<usize> = left.iter().enumerate().filter(|(_, k)| matches(k)).map(|(i, _)| i).collect();
+        if v > actual && v - actual <= mine.len() as u64 {
+            for i in mine.iter().take((v - actual) as usize).rev() {
+                left.remove(*i);
+            }
+            r.set("PART_CNT", Val::U(actual));
+            r.repaired = true;
+            rep.add(Severity::Warning, Some(r.at), "PCR", Some("PART_CNT"), "STDF V4 p.22", format!("PART_CNT {v} counted parts that were dropped; the file has {actual} PRR(s) for this head and site"), Action::Corrected, Some(format!("set to {actual}")));
+        } else {
+            rep.add(Severity::Warning, Some(r.at), "PCR", Some("PART_CNT"), "STDF V4 p.22", format!("PART_CNT {v} but the file has {actual} PRR(s) for head {h} site {st}"), Action::Kept, None);
+        }
+    }
+}
+
+/// Several files joined end to end become several groups of records (STDF V4 p.14: a file has one FAR, one MIR and one MRR).
+/// A new file starts at a FAR that looks real (CPU_TYPE 1 or 2, STDF_VER 4) when the file before it has ended with its MRR or
+/// the FAR is followed by a MIR, and at a MIR when the file before it already has its MRR. Anything else is left for the
+/// ordinary repair, which drops a stray second FAR or MIR.
+pub fn split_streams(recs: Vec<Rec>, rep: &mut Report) -> Vec<Vec<Rec>> {
+    let mut groups: Vec<Vec<Rec>> = vec![Vec::new()];
+    for i in 0..recs.len() {
+        let r = &recs[i];
+        let cur = groups.last().unwrap();
+        let has_mrr = cur.iter().any(|x| x.is("MRR"));
+        let real_far = r.is("FAR") && matches!(r.u("CPU_TYPE"), Some(1) | Some(2)) && r.u("STDF_VER") == Some(4);
+        let next_mir = recs.get(i + 1).map(|n| n.is("MIR")).unwrap_or(false);
+        let starts = !cur.is_empty() && ((real_far && (has_mrr || next_mir) && cur.iter().any(|x| x.is("MIR") || x.is("FAR"))) || (r.is("MIR") && has_mrr));
+        if starts {
+            rep.add(
+                Severity::Info,
+                Some(r.at),
+                &r.name(),
+                None,
+                "STDF V4 p.14",
+                format!("file {} starts here; the input holds several files joined end to end", groups.len() + 1),
+                Action::Kept,
+                Some("written as a separate file".into()),
+            );
+            groups.push(Vec::new());
+        }
+        groups.last_mut().unwrap().push(recs[i].clone());
+    }
+    groups
 }

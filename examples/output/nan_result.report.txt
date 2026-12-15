@@ -1,0 +1,10 @@
+stdf-repair report: input/nan_result.stdf (STDF)
+============================================================
+records read 14   written 14   repaired 1   dropped 0   synthesised 0
+issues: 1 error, 0 warning, 0 info
+
+by record type (error / warning / info):
+  PTR    1 / 0 / 0
+
+severity  position   record field      spec                   problem -> action
+error     69         PTR    RESULT     STDF V4 p.45-50        value is not a finite number -> defaulted (value set to 0 and its invalid flag set)

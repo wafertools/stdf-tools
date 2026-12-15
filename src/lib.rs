@@ -55,51 +55,55 @@ pub fn decompress(data: Vec<u8>) -> Result<Vec<u8>, String> {
 }
 
 pub struct Outcome {
-    /// The repaired file; `None` when nothing could be recovered.
+    /// The repaired file when the input held exactly one file; `None` when nothing could be recovered or the input was split.
     pub output: Option<Vec<u8>>,
+    /// Every repaired file, in order. One entry unless several files were found joined end to end.
+    pub pieces: Vec<Vec<u8>>,
     pub report: Report,
+}
+
+impl Outcome {
+    fn failed(report: Report) -> Outcome {
+        Outcome { output: None, pieces: Vec::new(), report }
+    }
+    fn done(pieces: Vec<Vec<u8>>, report: Report) -> Outcome {
+        Outcome { output: if pieces.len() == 1 { pieces.first().cloned() } else { None }, pieces, report }
+    }
+}
+
+/// Repair the records of one input, splitting it first if several files are joined end to end.
+fn finish(recs: Vec<record::Rec>, order: record::Order, same: Format, opts: &Options, report: &mut Report) -> Vec<Vec<u8>> {
+    report.records_read = recs.len() as u64;
+    let groups = check::split_streams(recs, report);
+    let mut pieces = Vec::new();
+    for g in groups {
+        let recs = check::repair(g, order, opts, report);
+        report.records_repaired += recs.iter().filter(|r| r.repaired).count() as u64;
+        report.records_written += recs.len() as u64;
+        pieces.push(match opts.to.unwrap_or(same) {
+            Format::Stdf => stdf::write(&recs, order),
+            Format::Atdf => atdf::write(&recs, report),
+        });
+    }
+    pieces
 }
 
 /// Repair one file's bytes.
 pub fn repair_bytes(name: &str, data: &[u8], format: Option<Format>, opts: &Options) -> Outcome {
     let format = format.unwrap_or_else(|| detect_format(data));
     let mut report = Report::new(name, format.label());
-    match format {
-        Format::Stdf => match stdf::parse(data, &mut report) {
-            Err(e) => {
-                report.fatal = Some(e);
-                Outcome { output: None, report }
-            }
-            Ok(parsed) => {
-                report.records_read = parsed.recs.len() as u64;
-                let order = parsed.order;
-                let recs = check::repair(parsed.recs, order, opts, &mut report);
-                report.records_repaired = recs.iter().filter(|r| r.repaired).count() as u64;
-                report.records_written = recs.len() as u64;
-                let bytes = match opts.to.unwrap_or(Format::Stdf) {
-                    Format::Stdf => stdf::write(&recs, order),
-                    Format::Atdf => atdf::write(&recs, &mut report),
-                };
-                Outcome { output: Some(bytes), report }
-            }
-        },
-        Format::Atdf => match atdf::parse(data, &mut report) {
-            Err(e) => {
-                report.fatal = Some(e);
-                Outcome { output: None, report }
-            }
-            Ok(parsed) => {
-                report.records_read = parsed.recs.len() as u64;
-                let order = parsed.order;
-                let recs = check::repair(parsed.recs, order, opts, &mut report);
-                report.records_repaired = recs.iter().filter(|r| r.repaired).count() as u64;
-                report.records_written = recs.len() as u64;
-                let bytes = match opts.to.unwrap_or(Format::Atdf) {
-                    Format::Atdf => atdf::write(&recs, &mut report),
-                    Format::Stdf => stdf::write(&recs, order),
-                };
-                Outcome { output: Some(bytes), report }
-            }
-        },
+    let parsed = match format {
+        Format::Stdf => stdf::parse(data, &mut report).map(|p| (p.recs, p.order)),
+        Format::Atdf => atdf::parse(data, &mut report).map(|p| (p.recs, p.order)),
+    };
+    match parsed {
+        Err(e) => {
+            report.fatal = Some(e);
+            Outcome::failed(report)
+        }
+        Ok((recs, order)) => {
+            let pieces = finish(recs, order, format, opts, &mut report);
+            Outcome::done(pieces, report)
+        }
     }
 }

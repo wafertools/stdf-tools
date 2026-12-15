@@ -1,0 +1,10 @@
+stdf-repair report: input/drop_MRR.stdf (STDF)
+============================================================
+records read 13   written 14   repaired 0   dropped 0   synthesised 1
+issues: 1 error, 0 warning, 0 info
+
+by record type (error / warning / info):
+  MRR    1 / 0 / 0
+
+severity  position   record field      spec                   problem -> action
+error     -          MRR    -          STDF V4 p.21           the file has no MRR -> synthesised (FINISH_T 0 (the spec's missing time))

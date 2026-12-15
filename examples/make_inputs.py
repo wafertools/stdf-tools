@@ -1,5 +1,7 @@
-"""Writes a small valid STDF file and about 20 damaged copies of it into the current directory."""
-import struct
+"""Writes a small valid STDF file and damaged copies of it, and some ATDF files, into the directory given as argument."""
+import os, struct, sys
+os.makedirs(sys.argv[1], exist_ok=True)
+os.chdir(sys.argv[1])
 def C(s): b=s.encode(); return bytes([len(b)])+b
 def rec(t,s,body): return struct.pack('<HBB',len(body),t,s)+body
 def U1(x): return bytes([x])
@@ -44,3 +46,34 @@ bad=list(good); bad[2]=rec(2,10,U1(1)); w('short_WIR.stdf',bad)
 bad=list(good); bad[3]=rec(5,10,U1(1)); w('short_PIR.stdf',bad)
 w('two_MIR.stdf',good[:2]+[MIR]+good[2:])
 w('garbage_mid.stdf',good[:5]+[b'\x13\x37\xff\xfe\x00\x01\x02']+good[5:])
+
+VALID_ATDF = """FAR:A|4|2|S
+MIR:LOT1|CHIP|prog|node|TST|8:00:00 1-JAN-2020|8:05:00 1-JAN-2020|op|P|1
+SDR:1|1|1,2
+WIR:1|8:05:00 1-JAN-2020|1|W01
+PIR:1|1
+PTR:1001|1|1|1.5|P||leak|||nA|0|5
+PRR:1|1|1|1|P|1|1|3|4
+PIR:1|2
+PTR:1001|1|2|9.5|F||leak||H|nA|0|5
+PRR:1|2|2|1|F|2|2|4|4
+WRR:1|8:09:00 1-JAN-2020|2|W01|1
+PCR:||2|0|0|1
+HBR:||1|1|P
+HBR:||2|1|F
+SBR:||1|1|P
+SBR:||2|1|F
+MRR:8:10:00 1-JAN-2020
+"""
+def wt(n, t): open(n, 'w', newline='').write(t)
+wt('valid.atdf', VALID_ATDF)
+wt('atdf_cut_short.atdf', VALID_ATDF[:330])
+wt('atdf_no_MIR.atdf', VALID_ATDF.replace(VALID_ATDF.splitlines()[1] + "\n", ""))
+wt('atdf_bad_time.atdf', VALID_ATDF.replace("8:00:00 1-JAN-2020", "8:00:00 1-FOO-2020", 1))
+wt('atdf_bad_number.atdf', VALID_ATDF.replace("|1|1|1.5|P|", "|1|1|abc|P|", 1))
+wt('atdf_bad_pass_fail.atdf', VALID_ATDF.replace("PRR:1|1|1|1|P|", "PRR:1|1|1|1|Q|", 1))
+wt('atdf_crlf_and_continuation.atdf', VALID_ATDF.replace("leak|||nA|0|5", "leak|||\n nA|0|5", 1).replace("\n", "\r\n"))
+wt('atdf_other_separator.atdf', VALID_ATDF.replace("|", "^"))
+
+w('two_files_in_one.stdf', [b''.join(good), b''.join(good[:1] + good[1:2] + good[2:-1]), b''.join(good)])
+wt('two_files_in_one.atdf', VALID_ATDF + VALID_ATDF.replace("LOT1", "LOT2"))

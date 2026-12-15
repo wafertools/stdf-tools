@@ -1,0 +1,18 @@
+stdf-repair report: input/trunc_in_PRR.stdf (STDF)
+============================================================
+records read 8   written 12   repaired 0   dropped 0   synthesised 4
+issues: 5 error, 0 warning, 0 info
+
+by record type (error / warning / info):
+  MRR    1 / 0 / 0
+  PCR    1 / 0 / 0
+  PRR    1 / 0 / 0
+  PTR    1 / 0 / 0
+  WRR    1 / 0 / 0
+
+severity  position   record field      spec                   problem -> action
+error     120        PTR    -          STDF V4 p.6            REC_LEN 17 runs past the end of the file; 12 byte(s) are present -> truncated (the bytes that are present are kept)
+error     -          PRR    -          STDF V4 p.40-42        head 1 site 2: the PIR is never closed by a PRR -> synthesised (PRR added with 'abnormal end' and 'no pass/fail' flags; HARD_BIN 0 is a placeholder, not a bin result)
+error     -          WRR    -          STDF V4 p.35-37        head 1: the WIR is never closed by a WRR -> synthesised (WRR added; PART_CNT 2 counted from the PRRs, other counts missing, FINISH_T 0 (missing))
+error     -          PCR    -          STDF V4 p.22           the file has no PCR (at least one is required) -> synthesised (summary PCR (head 255); PART_CNT 2 counted from the PRRs, the other counts marked missing)
+error     -          MRR    -          STDF V4 p.21           the file has no MRR -> synthesised (FINISH_T 0 (the spec's missing time))

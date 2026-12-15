@@ -1,0 +1,14 @@
+stdf-repair report: input/drop_PRR1.stdf (STDF)
+============================================================
+records read 13   written 11   repaired 2   dropped 0   synthesised 0
+issues: 1 error, 2 warning, 0 info
+
+by record type (error / warning / info):
+  PCR    0 / 1 / 0
+  PIR    1 / 0 / 0
+  WRR    0 / 1 / 0
+
+severity  position   record field      spec                   problem -> action
+error     -          PIR    -          STDF V4 p.40-42        head 1 site 1: the PIR is never closed by a PRR before the wafer or the summary records -> dropped (the part's 2 record(s) were removed because it has no PRR and so no bin result)
+warning   141        WRR    PART_CNT   STDF V4 p.36           PART_CNT 2 counted parts that were dropped; the wafer has 1 PRR(s) -> corrected (set to 1)
+warning   175        PCR    PART_CNT   STDF V4 p.22           PART_CNT 2 counted parts that were dropped; the file has 1 PRR(s) for this head and site -> corrected (set to 1)

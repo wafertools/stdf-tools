@@ -1,0 +1,10 @@
+stdf-repair report: input/atdf_other_separator.atdf (ATDF)
+============================================================
+records read 17   written 17   repaired 0   dropped 0   synthesised 0
+issues: 0 error, 0 warning, 1 info
+
+by record type (error / warning / info):
+  FAR    0 / 0 / 1
+
+severity  position   record field      spec                   problem -> action
+info      1          FAR    -          ATDF p.1-4             the file uses '^' as field separator -> kept

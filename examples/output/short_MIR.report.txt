@@ -1,0 +1,17 @@
+stdf-repair report: input/short_MIR.stdf (STDF)
+============================================================
+records read 14   written 14   repaired 1   dropped 0   synthesised 0
+issues: 5 error, 1 warning, 0 info
+
+by record type (error / warning / info):
+  MIR    5 / 1 / 0
+
+NOTE: 5 value(s) are placeholders the spec has no missing-value encoding for. They are not measurements; each is marked 'placeholder' below.
+
+severity  position   record field      spec                   problem -> action
+error     6          MIR    LOT_ID     STDF V4 p.18-20        required field is missing -> placeholder (the spec defines no missing value for this field)
+error     6          MIR    PART_TYP   STDF V4 p.18-20        required field is missing -> placeholder (the spec defines no missing value for this field)
+error     6          MIR    NODE_NAM   STDF V4 p.18-20        required field is missing -> placeholder (the spec defines no missing value for this field)
+error     6          MIR    TSTR_TYP   STDF V4 p.18-20        required field is missing -> placeholder (the spec defines no missing value for this field)
+error     6          MIR    JOB_NAM    STDF V4 p.18-20        required field is missing -> placeholder (the spec defines no missing value for this field)
+warning   6          MIR    -          STDF V4 p.18-20        1 optional field(s) sit before a field that had to be written -> defaulted (the spec's missing/invalid encoding was written for each (STDF V4 p.11))

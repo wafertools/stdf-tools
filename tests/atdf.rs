@@ -99,3 +99,14 @@ fn every_byte_flipped_never_panics() {
         let _ = run(&c, None);
     }
 }
+
+#[test]
+fn atdf_files_joined_end_to_end_are_split() {
+    let two = format!("{VALID}{VALID}");
+    let o = run(two.as_bytes(), None);
+    assert_eq!(o.pieces.len(), 2);
+    assert_eq!(o.pieces[0], o.pieces[1]);
+    assert_eq!(o.pieces[0], run(VALID.as_bytes(), None).output.unwrap());
+    let o = run(two.as_bytes(), Some(Format::Stdf));
+    assert_eq!(o.pieces.len(), 2);
+}

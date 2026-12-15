@@ -1,0 +1,10 @@
+stdf-repair report: input/two_MIR.stdf (STDF)
+============================================================
+records read 15   written 14   repaired 0   dropped 1   synthesised 0
+issues: 1 error, 0 warning, 0 info
+
+by record type (error / warning / info):
+  MIR    1 / 0 / 0
+
+severity  position   record field      spec                   problem -> action
+error     49         MIR    -          STDF V4 p.18, p.14     more than one MIR in the file -> dropped (only the first is kept)

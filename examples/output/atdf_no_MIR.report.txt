@@ -1,0 +1,10 @@
+stdf-repair report: input/atdf_no_MIR.atdf (ATDF)
+============================================================
+records read 16   written 17   repaired 0   dropped 0   synthesised 1
+issues: 1 error, 0 warning, 0 info
+
+by record type (error / warning / info):
+  MIR    1 / 0 / 0
+
+severity  position   record field      spec                   problem -> action
+error     -          MIR    -          STDF V4 p.14, p.18     the file has no MIR -> synthesised (required fields hold placeholders; they are not data from the lot)

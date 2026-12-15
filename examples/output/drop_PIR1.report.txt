@@ -1,0 +1,10 @@
+stdf-repair report: input/drop_PIR1.stdf (STDF)
+============================================================
+records read 13   written 14   repaired 0   dropped 0   synthesised 1
+issues: 1 error, 0 warning, 0 info
+
+by record type (error / warning / info):
+  PIR    1 / 0 / 0
+
+severity  position   record field      spec                   problem -> action
+error     -          PIR    -          STDF V4 p.40           PRR for head 1 site 1 has no PIR -> synthesised (PIR added in front of the part's first record)
