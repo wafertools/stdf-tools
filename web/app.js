@@ -183,6 +183,7 @@ function select(id, tab = 'Issues') {
   if (res.edited) {
     actions.append(el('button', { type: 'button', onclick: async () => {
       if (!confirm('Undo every edit and go back to the repaired file?')) return;
+      entry.bad = null;
       Object.assign(res, await ask({ type: 'revert', id }));
       select(id, 'Records');
     } }, 'Revert all edits'));
@@ -192,7 +193,7 @@ function select(id, tab = 'Issues') {
 
   const tabs = el('div', { role: 'tablist' });
   const body = el('div');
-  const views = { Issues: () => issuesView(res, (p, i) => { entry.pos = { piece: p, from: Math.floor(i / 50) * 50 }; entry.focus = { piece: p, index: i }; open('Records'); }), Records: () => recordsView(id, entry), Report: () => reportView(id, res), 'Original file': () => originalView(file) };
+  const views = { Issues: () => issuesView(res, (p, i, field) => { entry.pos = { piece: p, from: Math.floor(i / 50) * 50 }; entry.focus = { piece: p, index: i, field }; open('Records'); }), Records: () => recordsView(id, entry), Report: () => reportView(id, res), 'Original file': () => originalView(file) };
   const open = (name) => {
     [...tabs.children].forEach((t) => t.setAttribute('aria-selected', String(t.textContent === name)));
     body.textContent = '';
@@ -220,7 +221,7 @@ function issuesView(res, goto) {
     count.textContent = `${rows.length} of ${issues.length}`;
     for (const i of rows.slice(0, 1000)) {
       tb.append(el('tr', {}, el('td', { class: `sev-${i.severity}` }, i.severity), el('td', { class: 'mono' }, i.at == null ? '–' : String(i.at) + (anyEdit && !i.edit ? ' (original)' : '')),
-        el('td', {}, i.piece == null ? i.record + (i.field ? ' · ' + i.field : '') : el('button', { type: 'button', class: 'link', title: 'Show this record', onclick: () => goto(i.piece, i.index) }, `${i.record}${i.field ? ' · ' + i.field : ''} #${i.index + 1}`)), el('td', {}, i.spec),
+        el('td', {}, i.piece == null ? i.record + (i.field ? ' · ' + i.field : '') : el('button', { type: 'button', class: 'link', title: 'Show this record', onclick: () => goto(i.piece, i.index, i.field) }, `${i.record}${i.field ? ' · ' + i.field : ''} #${i.index + 1}`)), el('td', {}, i.spec),
         el('td', {}, i.problem + (i.detail ? ` (${i.detail})` : '')), el('td', {}, i.action)));
     }
     if (rows.length > 1000) tb.append(el('tr', {}, el('td', { colspan: '6', class: 'dim' }, `Showing the first 1000. Narrow the search, or download the report for all ${rows.length}.`)));
@@ -274,6 +275,7 @@ async function applyNow(entry, id, piece, line, onError) {
   try {
     Object.assign(entry.res, await ask({ type: 'apply', id, piece, edits: line, opts: entry.opts }));
     entry.scroll = window.scrollY;
+    entry.bad = null; // positions may have moved
     select(id, 'Records');
   } catch (err) {
     onError(String(err.message).split('\n').map((l) => {
@@ -294,7 +296,7 @@ function recordsView(id, entry) {
   const list = el('div');
   const hide = el('input', { type: 'checkbox', id: 'hide-missing' });
   hide.checked = hideMissing;
-  hide.onchange = () => { hideMissing = hide.checked; load(); };
+  hide.onchange = () => { hideMissing = hide.checked; keepPlace(); load(); };
   const info = el('span');
   const prev = el('button', { type: 'button' }, 'Previous');
   const next = el('button', { type: 'button' }, 'Next');
@@ -307,7 +309,7 @@ function recordsView(id, entry) {
   const editBox = el('input', { type: 'checkbox', id: 'edit-mode' });
   editBox.checked = entry.editing && !tooBig;
   editBox.disabled = tooBig;
-  editBox.onchange = () => { entry.editing = editBox.checked; load(); };
+  editBox.onchange = () => { entry.editing = editBox.checked; keepPlace(); load(); };
   const editLabel = el('label', {}, editBox, ' Edit');
   if (tooBig) editLabel.title = 'Files over 200 MB can be viewed but not edited here.';
 
@@ -323,6 +325,15 @@ function recordsView(id, entry) {
     get piece() { return piece; },
     entry, id, fail,
   };
+  // Before the list is drawn again, note which record is at the top of the window and how far down it is.
+  let anchor = null;
+  const keepPlace = () => {
+    const bar = document.querySelector('.pager')?.getBoundingClientRect().bottom ?? 0;
+    for (const c of list.children) {
+      const b = c.getBoundingClientRect();
+      if (b.bottom > bar) { anchor = { i: c.dataset.i, top: b.top }; break; }
+    }
+  };
   const load = async () => {
     const { data } = await ask({ type: 'records', id, piece, from, count: PAGE, edit: ctx.editing });
     entry.pos = { piece, from };
@@ -331,11 +342,29 @@ function recordsView(id, entry) {
     prev.disabled = from <= 0;
     next.disabled = from + PAGE >= data.total;
     for (const r of data.records) list.append(recordView(r, ctx));
+    // The field an issue is about stays outlined while the view is drawn again, for instance when Edit is switched.
+    if (entry.bad && entry.bad.piece === piece && !entry.focus) {
+      const c = list.querySelector(`[data-i="${entry.bad.index}"]`);
+      const s = c && [...c.querySelectorAll('.fields > span')].find((x) => x.dataset.f === entry.bad.field);
+      if (s) s.classList.add('bad');
+    }
     if (entry.focus) {
       const f = entry.focus;
       entry.focus = null;
+      entry.bad = f.field ? f : null;
       const card = list.querySelector(`[data-i="${f.index}"]`);
-      if (card) { card.scrollIntoView({ block: 'center' }); card.classList.add('flash'); }
+      if (card) {
+        card.classList.add('flash');
+        // The field the issue is about is outlined, and the page is scrolled so that it is in view.
+        const cell = f.field ? [...card.querySelectorAll('.fields > span')].find((s) => s.dataset.f === f.field) : null;
+        if (cell) cell.classList.add('bad');
+        (cell || card).scrollIntoView({ block: 'center' });
+      }
+    }
+    if (anchor) {
+      const c = list.querySelector(`[data-i="${anchor.i}"]`);
+      if (c) window.scrollBy(0, c.getBoundingClientRect().top - anchor.top);
+      anchor = null;
     }
     if (entry.scroll != null) { window.scrollTo(0, entry.scroll); entry.scroll = null; }
   };
@@ -370,7 +399,7 @@ function recordView(r, ctx) {
 
 function fieldCell(r, f, ctx, card) {
   const plain = f.omitted ? el('span', { class: 'dim' }, 'not present') : f.missing ? el('span', { class: 'dim' }, 'missing') : el('span', { class: 'mono' }, f.v);
-  const cell = el('span', { title: `${f.n}${f.mark ? ' – ' + f.mark : ''}` }, el('i', {}, f.n + ' '));
+  const cell = el('span', { title: `${f.n}${f.mark ? ' – ' + f.mark : ''}`, 'data-f': f.n }, el('i', {}, f.n + ' '));
   if (f.mark) cell.append(el('span', { class: 'mk' + (f.mark.startsWith('edited') ? ' me' : '') }, plain, ` (${f.mark})`));
   else cell.append(plain);
   if (!ctx.editing) return cell;

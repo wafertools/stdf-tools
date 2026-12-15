@@ -90,3 +90,5 @@ button.small { padding: 1px 8px; font-size: 12.5px; }
 .rec.flash { outline: 2px solid var(--accent); animation: flash 2.4s ease-out 1; }
 @keyframes flash { from { background: color-mix(in srgb, var(--accent) 25%, var(--bg-in)); } to { background: var(--bg-in); } }
 td button.link { text-align: left; padding: 0; text-decoration: underline; }
+.pager { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 8px 0; }
+.fields > span.bad { outline: 2px solid var(--err, #c0392b); outline-offset: 2px; border-radius: 4px; background: color-mix(in srgb, var(--err, #c0392b) 14%, transparent); }
