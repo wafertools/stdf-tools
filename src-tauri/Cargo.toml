@@ -1,0 +1,22 @@
+[package]
+name = "stdf-tools-desktop"
+version = "0.2.0"
+edition = "2021"
+description = "Desktop app for stdf-tools: the browser page in its own window"
+license = "MIT"
+
+# Its own workspace, so that building the command line program and the library never builds the desktop app.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+percent-encoding = "2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

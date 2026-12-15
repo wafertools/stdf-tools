@@ -2,3 +2,5 @@ target/
 *.swp
 web/pkg/
 tests/web/node_modules/
+node_modules/
+src-tauri/gen/

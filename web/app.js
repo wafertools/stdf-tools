@@ -4,6 +4,9 @@ import { initTheme } from './theme.js';
 const $ = (id) => document.getElementById(id);
 initTheme($('theme'));
 const GB = 1024 ** 3;
+// Set when the page runs inside the desktop app (src-tauri). There, `confirm` answers with a promise and a download
+// link does nothing, so every `confirm` is awaited and saving goes through the app's own dialog.
+const desktop = window.__TAURI__;
 const worker = new Worker('./worker.js', { type: 'module' });
 let nextReq = 1;
 const waiting = new Map();
@@ -92,8 +95,8 @@ for (const t of ['dragleave', 'drop']) drop.addEventListener(t, (e) => { e.preve
 drop.addEventListener('drop', (e) => load([...e.dataTransfer.files]));
 $('pick').addEventListener('change', (e) => { const list = [...e.target.files]; e.target.value = ''; load(list); });
 $('add').addEventListener('click', () => $('pick').click());
-$('again').addEventListener('click', () => {
-  if ([...files.values()].some((x) => x.res?.edited) && !confirm('Some files have edits that are not saved. Start again and lose them?')) return;
+$('again').addEventListener('click', async () => {
+  if ([...files.values()].some((x) => x.res?.edited) && !(await confirm('Some files have edits that are not saved. Start again and lose them?'))) return;
   for (const id of files.keys()) worker.postMessage({ type: 'free', id });
   files.clear();
   current = null;
@@ -147,7 +150,7 @@ async function load(picked) {
   }
   const held = [...files.values()].reduce((a, x) => a + x.file.size, 0);
   const total = list.reduce((a, f) => a + f.size, 0) + held;
-  if (total > GB && !confirm(`The files are ${size(total)} in total. The browser needs about the same amount of memory again to work on them, and may stop if the files are badly damaged. Continue?`)) return;
+  if (total > GB && !(await confirm(`The files are ${size(total)} in total. The browser needs about the same amount of memory again to work on them, and may stop if the files are badly damaged. Continue?`))) return;
 
   const first = !files.size;
   $('start').hidden = true;
@@ -207,9 +210,9 @@ function renderList() {
   $('merge-open').setAttribute('aria-current', String(merge.open));
 }
 
-function remove(id) {
+async function remove(id) {
   const e = files.get(id);
-  if (e?.res?.edited && !confirm(`${e.file.name} has edits that are not saved. Remove it and lose them?`)) return;
+  if (e?.res?.edited && !(await confirm(`${e.file.name} has edits that are not saved. Remove it and lose them?`))) return;
   worker.postMessage({ type: 'free', id });
   files.delete(id);
   if (!files.size) { $('again').click(); return; }
@@ -256,7 +259,15 @@ function leftInFile(res, piece) {
   return res.report.issues.filter((i) => i.action === 'left as it is' && i.severity !== 'info' && (!res.edited || i.edit)
     && (i.piece == null || i.piece === piece));
 }
-function save(blob, name) {
+async function save(blob, name) {
+  if (desktop) {
+    try {
+      await desktop.core.invoke('save_file', new Uint8Array(await blob.arrayBuffer()), { headers: { 'x-file-name': encodeURIComponent(name) } });
+    } catch (err) {
+      alert(`${name} was not saved: ${err}`);
+    }
+    return;
+  }
   const a = el('a', { href: URL.createObjectURL(blob), download: name });
   document.body.append(a);
   a.click();
@@ -721,7 +732,7 @@ function repairView(entry) {
   };
   const result = el('div');
   const go = el('button', { type: 'button', class: 'primary', onclick: async () => {
-    if (entry.res?.edited && !confirm('This file has edits. Repairing again removes them. Continue?')) return;
+    if (entry.res?.edited && !(await confirm('This file has edits. Repairing again removes them. Continue?'))) return;
     await runRepair(entry);
     draw();
     result.querySelector('h3')?.focus();
@@ -775,7 +786,7 @@ function repairResult(entry) {
         const list = left.slice(0, 5).map((i) => `  ${i.record}${i.field ? ' ' + i.field : ''}: ${i.problem}`).join('\n');
         const more = left.length > 5 ? `\n  and ${left.length - 5} more` : '';
         const what = left.length === 1 ? 'one value that breaks' : `${left.length} values that break`;
-        if (!confirm(`This file still has ${what} the specification:\n\n${list}${more}\n\nThe tool could not repair these, because the specification does not say what the right value is. Download the file anyway?`)) return;
+        if (!(await confirm(`This file still has ${what} the specification:\n\n${list}${more}\n\nThe tool could not repair these, because the specification does not say what the right value is. Download the file anyway?`))) return;
       }
       const { bytes } = await ask({ type: 'piece', id, piece: p });
       save(new Blob([bytes]), outName(file.name, res, p));
@@ -787,7 +798,7 @@ function repairResult(entry) {
   } }, 'Report (text)'), el('button', { type: 'button', onclick: () => save(new Blob([JSON.stringify(res.report, null, 2)], { type: 'application/json' }), stem(file.name) + '.report.json') }, 'Report (JSON)'));
   if (res.edited) {
     actions.append(el('button', { type: 'button', onclick: async () => {
-      if (!confirm('Undo every edit and go back to the repaired file?')) return;
+      if (!(await confirm('Undo every edit and go back to the repaired file?'))) return;
       entry.bad = null;
       entry.exp = null;
       Object.assign(res, await ask({ type: 'revert', id }));
@@ -1128,8 +1139,13 @@ function openEditor(cell, r, f, ctx) {
   input.select();
 }
 
+const unsaved = () => [...files.values()].some((x) => x.res?.edited);
 window.addEventListener('beforeunload', (e) => {
-  if ([...files.values()].some((x) => x.res?.edited)) { e.preventDefault(); e.returnValue = ''; }
+  if (unsaved()) { e.preventDefault(); e.returnValue = ''; }
+});
+// Closing the desktop window does not raise `beforeunload`.
+desktop?.window.getCurrentWindow().onCloseRequested(async (e) => {
+  if (unsaved() && !(await confirm('Some files have edits that are not saved. Close and lose them?'))) e.preventDefault();
 });
 
 function originalView(file) {

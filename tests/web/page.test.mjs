@@ -342,6 +342,33 @@ test('a valid file lists the usual records it lacks, and they can be added', asy
   assert.deepEqual(problems, []);
 });
 
+test('in the desktop app, saving goes through the app and confirms are awaited', async () => {
+  const { page, problems } = await fresh();
+  // Stand in for the app: record what is saved, and answer `confirm` with a promise as the app's dialog plugin does.
+  await page.addInitScript(() => {
+    window.savedCalls = [];
+    window.__TAURI__ = {
+      core: { invoke: async (cmd, bytes, { headers }) => { window.savedCalls.push([cmd, decodeURIComponent(headers['x-file-name']), bytes.length]); } },
+      window: { getCurrentWindow: () => ({ onCloseRequested: async () => {} }) },
+    };
+    window.confirm = async () => false;
+  });
+  await page.reload();
+  await page.setInputFiles('#pick', join(inputs, 'valid.stdf'));
+  await page.getByRole('button', { name: 'Summary (text)' }).click();
+  await page.waitForFunction(() => window.savedCalls.length === 1);
+  const [cmd, name, length] = await page.evaluate(() => window.savedCalls[0]);
+  assert.deepEqual([cmd, name], ['save_file', 'valid.summary.txt']);
+  assert.ok(length > 0);
+  await page.close();
+  assert.deepEqual(problems, []);
+});
+
+test('the desktop app has the same version as the program', () => {
+  const version = (p) => readFileSync(join(root, p), 'utf8').match(/^version = "(.+)"/m)[1];
+  assert.equal(version('src-tauri/Cargo.toml'), version('Cargo.toml'));
+});
+
 test('a changed option marks the result out of date', async () => {
   const { page, problems } = await fresh();
   await page.setInputFiles('#pick', join(inputs, 'drop_PCR.stdf'));

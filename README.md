@@ -245,6 +245,22 @@ Tick **Edit** on the Records tab to change values in the repaired file.
 
 The file is changed byte by byte: records that are not edited are copied as they are.
 
+## Desktop app
+
+`src-tauri/` puts the same page in its own window with [Tauri](https://tauri.app/). It runs the same WebAssembly engine,
+so it behaves as the browser does and has the same limits on file size. It works without a network, and saving a file
+asks where to put it.
+
+```
+npm ci
+npm run dev      # run it
+npm run build    # installers for this system, in src-tauri/target/release/bundle/
+```
+
+Building needs Rust, `wasm-pack` and the [Tauri system libraries](https://tauri.app/start/prerequisites/). The "Desktop
+app" workflow builds the installers for Linux, Windows and macOS when run by hand. They are not code signed, so Windows
+and macOS warn before opening them.
+
 ## Examples
 
 `examples/` holds small damaged files, the repaired files and their reports, with a README that explains each one.
