@@ -175,6 +175,16 @@ fn one(o: &mut String, r: &Rec, n: usize, first: &mut bool, field_marks: &HashMa
                         o.push_str(",\"v\":null,\"missing\":true");
                     } else {
                         let _ = write!(o, ",\"v\":{}", jstr(&show(v, elem)));
+                        if let (Some(table), Val::B(bytes)) = (crate::flags::bits(r.kind(), f.name), v) {
+                            if let Some(&x) = bytes.first() {
+                                let _ = write!(o, ",\"d\":{}", jstr(&crate::flags::describe(table, x)));
+                            }
+                        }
+                        if let (true, Val::U(t)) = (crate::time::is_time(f), v) {
+                            if *t != 0 {
+                                let _ = write!(o, ",\"t\":{}", jstr(&crate::time::show(*t)));
+                            }
+                        }
                     }
                 }
             }
@@ -188,6 +198,9 @@ fn one(o: &mut String, r: &Rec, n: usize, first: &mut bool, field_marks: &HashMa
                     let _ = write!(o, ",\"ro\":{}", jstr(why));
                 } else {
                     let _ = write!(o, ",\"h\":{},\"opt\":{}", jstr(&crate::edit::hint(f)), f.optional());
+                    if let Some(table) = crate::flags::bits(r.kind(), f.name) {
+                        let _ = write!(o, ",\"bits\":{}", crate::flags::json(table));
+                    }
                 }
             }
             o.push('}');

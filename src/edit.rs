@@ -151,6 +151,12 @@ fn scalar_hint(t: Ty) -> String {
 
 /// What the field accepts, in words.
 pub fn hint(f: &Field) -> String {
+    if f.ty == Ty::B1 && f.array.is_none() && f.name != "CONT_FLG" && (f.name.ends_with("FLG") || f.name == "OPT_FLAG") {
+        return "tick the bits, or give one byte: 0 to 255, or hexadecimal such as 0x1F".into();
+    }
+    if crate::time::is_time(f) {
+        return crate::time::HINT.into();
+    }
     match f.array {
         Some((elem, _)) => format!("list separated by commas; each is a {}", scalar_hint(elem)),
         None => scalar_hint(f.ty),
@@ -286,6 +292,14 @@ fn parse_scalar(t: Ty, s: &str) -> Result<Val, String> {
 
 /// A field's value from text.
 pub fn parse_value(f: &Field, s: &str) -> Result<Val, String> {
+    if crate::time::is_time(f) {
+        if let Some(t) = crate::time::parse(s) {
+            return Ok(Val::U(t));
+        }
+        if s.contains(['-', ':']) {
+            return Err(format!("{:?} is not a date and time such as 2020-01-31 08:30:00", s.trim()));
+        }
+    }
     let Some((elem, _)) = f.array else { return parse_scalar(f.ty, s) };
     let t = s.trim();
     let t = t.strip_prefix('[').unwrap_or(t);
@@ -346,6 +360,15 @@ pub fn change_field(rec: &mut Rec, field: &str, change: &Change) -> Result<(Stri
         }
         Change::Delete => return Err("not a field change".into()),
     };
+    // A reserved bit of a flag field must have the value the spec gives it.
+    if let (Some(table), Val::B(b)) = (crate::flags::bits(rec.kind(), field), &value) {
+        if let Some(&x) = b.first() {
+            if let Some((bit, want)) = crate::flags::reserved_wrong(table, x) {
+                let spec = rec.def.map(|d| d.spec).unwrap_or(SPEC);
+                return Err(format!("bit {bit} of {field} is reserved and must be {} ({spec})", want as u8));
+            }
+        }
+    }
     // The same value again is not a change: nothing is touched, and no flag moves.
     if change != &Change::Missing && rec.vals[i].as_ref() == Some(&value) {
         return Ok((old.clone(), old));

@@ -7,4 +7,4 @@ by record type (error / warning / info):
   MIR    0 / 1 / 0
 
 severity  position   record field      spec                   problem -> action
-warning   6          MIR    MODE_COD   STDF V4 p.18-20        MODE_COD 'X' is not a defined code (A C D E M P Q, 0-9 for customers) -> kept
+warning   6          MIR    MODE_COD   STDF V4 p.18-20        MODE_COD 'X' is not a defined code (A C D E M P Q, 0-9 for customers) -> left as it is (the spec does not say what the right value is)

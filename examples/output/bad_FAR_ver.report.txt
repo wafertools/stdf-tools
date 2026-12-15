@@ -7,4 +7,4 @@ by record type (error / warning / info):
   FAR    1 / 0 / 0
 
 severity  position   record field      spec                   problem -> action
-error     0          FAR    STDF_VER   STDF V4 p.16           STDF_VER 3: this tool reads STDF version 4 only -> kept
+error     0          FAR    STDF_VER   STDF V4 p.16           STDF_VER 3: this tool reads STDF version 4 only -> left as it is (the spec does not say what the right value is)

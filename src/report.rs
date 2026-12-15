@@ -51,12 +51,14 @@ pub enum Action {
     Deleted,
     /// Valid input that is written in the standard form, so the bytes differ. Not a defect, and no data changes.
     Normalised,
+    /// Something worth knowing about the file that needs no action and is not a defect.
+    Noted,
 }
 
 impl Action {
     pub fn label(self) -> &'static str {
         match self {
-            Action::Kept => "kept",
+            Action::Kept => "left as it is",
             Action::Defaulted => "defaulted",
             Action::Placeholder => "placeholder",
             Action::Derived => "derived",
@@ -68,11 +70,12 @@ impl Action {
             Action::Edited => "edited by you",
             Action::Deleted => "deleted by you",
             Action::Normalised => "rewritten",
+            Action::Noted => "noted",
         }
     }
     /// Counts as a change to the file.
     pub fn changes_file(self) -> bool {
-        !matches!(self, Action::Kept | Action::Normalised)
+        !matches!(self, Action::Kept | Action::Normalised | Action::Noted)
     }
 }
 
@@ -123,8 +126,12 @@ impl Report {
         spec: &str,
         problem: impl Into<String>,
         action: Action,
-        detail: Option<String>,
+        mut detail: Option<String>,
     ) {
+        // A problem that is left alone says why: the spec gives no way to know the right value, so none is invented.
+        if action == Action::Kept && severity != Severity::Info && detail.is_none() {
+            detail = Some("the spec does not say what the right value is".into());
+        }
         self.issues.push(Issue {
             severity,
             at,

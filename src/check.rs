@@ -363,7 +363,7 @@ pub fn repair_sequence(mut recs: Vec<Rec>, order: Order, opts: &Options, rep: &m
         let k = (r.u("HEAD_NUM").unwrap_or(0), r.u("SITE_GRP").unwrap_or(0));
         if let Some(prev) = seen.insert(k, r.at) {
             let _ = prev;
-            rep.add(Severity::Warning, Some(r.at), "SDR", Some("SITE_GRP"), "STDF V4 p.33", format!("SITE_GRP {} is described by more than one SDR", k.1), Action::Kept, None);
+            rep.add(Severity::Warning, Some(r.at), "SDR", Some("SITE_GRP"), "STDF V4 p.33", format!("SITE_GRP {} is described by more than one SDR", k.1), Action::Kept, Some("the spec does not say which description applies, so all are left as written".into()));
         }
     }
 
@@ -411,7 +411,7 @@ pub fn repair_sequence(mut recs: Vec<Rec>, order: Order, opts: &Options, rep: &m
     // WCR: one per file.
     let wcrs: Vec<u64> = recs.iter().filter(|r| r.is("WCR")).map(|r| r.at).collect();
     for at in wcrs.iter().skip(1) {
-        rep.add(Severity::Warning, Some(*at), "WCR", None, "STDF V4 p.39", "more than one WCR in the file (one per file)", Action::Kept, None);
+        rep.add(Severity::Warning, Some(*at), "WCR", None, "STDF V4 p.39", "more than one WCR in the file (one per file)", Action::Kept, Some("the spec does not say which one applies, so all are left as written".into()));
     }
 
     // PMR indexes are never reused.
@@ -419,7 +419,7 @@ pub fn repair_sequence(mut recs: Vec<Rec>, order: Order, opts: &Options, rep: &m
     for r in recs.iter().filter(|r| r.is("PMR")) {
         if let Some(i) = r.u("PMR_INDX") {
             if pmr.insert(i, r.at).is_some() {
-                rep.add(Severity::Error, Some(r.at), "PMR", Some("PMR_INDX"), "STDF V4 p.27", format!("PMR_INDX {i} is used by more than one PMR"), Action::Kept, None);
+                rep.add(Severity::Error, Some(r.at), "PMR", Some("PMR_INDX"), "STDF V4 p.27", format!("PMR_INDX {i} is used by more than one PMR"), Action::Kept, Some("the spec does not say which PMR is the right one, so all are left as written".into()));
             }
         }
     }
@@ -508,7 +508,7 @@ fn pair_parts(recs: &mut Vec<Rec>, opts: &Options, rep: &mut Report) -> Vec<(u64
         close_part(k, &mut out, opts, rep, &mut dropped, "the PIR is never closed by a PRR");
     }
     for (k, _) in orphan {
-        rep.add(Severity::Warning, None, "-", None, "STDF V4 p.45, p.51, p.55", format!("test records for head {} site {} are outside any PIR/PRR pair and no PRR follows", k.0, k.1), Action::Kept, None);
+        rep.add(Severity::Warning, None, "-", None, "STDF V4 p.45, p.51, p.55", format!("test records for head {} site {} are outside any PIR/PRR pair and no PRR follows", k.0, k.1), Action::Kept, Some("no PIR or PRR says which part these belong to, so they are left as written".into()));
     }
     out.retain(|r| !r.dead);
     *recs = out;
@@ -604,7 +604,7 @@ fn pair_wafers(recs: &mut Vec<Rec>, opts: &Options, rep: &mut Report) {
                 Some((grp, _)) => {
                     if let Some(g) = r.u("SITE_GRP") {
                         if g != grp {
-                            rep.add(Severity::Warning, Some(r.at), "WRR", Some("SITE_GRP"), "STDF V4 p.35-36", format!("SITE_GRP {g} differs from its WIR's {grp}; a WIR/WRR pair has the same HEAD_NUM and SITE_GRP"), Action::Kept, None);
+                            rep.add(Severity::Warning, Some(r.at), "WRR", Some("SITE_GRP"), "STDF V4 p.35-36", format!("SITE_GRP {g} differs from its WIR's {grp}; a WIR/WRR pair has the same HEAD_NUM and SITE_GRP"), Action::Kept, Some("either value may be the right one, so both are left as written".into()));
                         }
                     }
                 }
@@ -716,7 +716,7 @@ fn check_counts(recs: &mut [Rec], dropped: &[(u64, u64)], rep: &mut Report) {
                 r.repaired = true;
                 rep.add(Severity::Warning, Some(r.at), "WRR", Some("PART_CNT"), "STDF V4 p.36", format!("PART_CNT {v} counted parts that were dropped; the wafer has {actual} PRR(s)"), Action::Corrected, Some(format!("set to {actual}")));
             } else {
-                rep.add(Severity::Warning, Some(r.at), "WRR", Some("PART_CNT"), "STDF V4 p.36", format!("PART_CNT {v} but the wafer has {actual} PRR(s) for head {h}"), Action::Kept, None);
+                rep.add(Severity::Warning, Some(r.at), "WRR", Some("PART_CNT"), "STDF V4 p.36", format!("PART_CNT {v} but the wafer has {actual} PRR(s) for head {h}"), Action::Kept, Some("the count or the PRRs may be wrong, and the file does not say which, so both are left as written".into()));
             }
         }
     }
@@ -738,7 +738,7 @@ fn check_counts(recs: &mut [Rec], dropped: &[(u64, u64)], rep: &mut Report) {
             r.repaired = true;
             rep.add(Severity::Warning, Some(r.at), "PCR", Some("PART_CNT"), "STDF V4 p.22", format!("PART_CNT {v} counted parts that were dropped; the file has {actual} PRR(s) for this head and site"), Action::Corrected, Some(format!("set to {actual}")));
         } else {
-            rep.add(Severity::Warning, Some(r.at), "PCR", Some("PART_CNT"), "STDF V4 p.22", format!("PART_CNT {v} but the file has {actual} PRR(s) for head {h} site {st}"), Action::Kept, None);
+            rep.add(Severity::Warning, Some(r.at), "PCR", Some("PART_CNT"), "STDF V4 p.22", format!("PART_CNT {v} but the file has {actual} PRR(s) for head {h} site {st}"), Action::Kept, Some("the count or the PRRs may be wrong, and the file does not say which, so both are left as written".into()));
         }
     }
 }
@@ -764,7 +764,7 @@ pub fn split_streams(recs: Vec<Rec>, rep: &mut Report) -> Vec<Vec<Rec>> {
                 None,
                 "STDF V4 p.14",
                 format!("file {} starts here; the input holds several files joined end to end", groups.len() + 1),
-                Action::Kept,
+                Action::Noted,
                 Some("written as a separate file".into()),
             );
             groups.push(Vec::new());

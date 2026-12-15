@@ -7,4 +7,4 @@ by record type (error / warning / info):
   FAR    0 / 1 / 0
 
 severity  position   record field      spec                   problem -> action
-warning   4          FAR    CPU_TYPE   STDF V4 p.16           CPU_TYPE 9 is reserved; byte order taken from the record header -> kept
+warning   4          FAR    CPU_TYPE   STDF V4 p.16           CPU_TYPE 9 is reserved; byte order taken from the record header -> left as it is (the byte order comes from the record header, so the value is not needed to read the file)

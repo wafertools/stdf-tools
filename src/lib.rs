@@ -5,12 +5,14 @@
 pub mod atdf;
 pub mod check;
 pub mod edit;
+pub mod flags;
 pub(crate) mod fold;
 pub mod inspect;
 pub mod layout;
 pub mod record;
 pub mod report;
 pub mod stdf;
+pub mod time;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 

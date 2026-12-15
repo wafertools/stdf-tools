@@ -141,6 +141,12 @@ function unique(used, name) {
   used.add(out);
   return out;
 }
+// Problems that are still in the file as it would be downloaded now: values the tool left as they are because the spec
+// does not say what they should be. After edits only the check made after the edits counts.
+function leftInFile(res, piece) {
+  return res.report.issues.filter((i) => i.action === 'left as it is' && i.severity !== 'info' && (!res.edited || i.edit)
+    && (i.piece == null || i.piece === piece));
+}
 function save(blob, name) {
   const a = el('a', { href: URL.createObjectURL(blob), download: name });
   document.body.append(a);
@@ -172,6 +178,13 @@ function select(id, tab = 'Issues') {
   const actions = el('div', { class: 'actions' });
   for (let p = 0; p < res.pieces; p++) {
     actions.append(el('button', { class: 'primary', type: 'button', onclick: async () => {
+      const left = leftInFile(res, p);
+      if (left.length) {
+        const list = left.slice(0, 5).map((i) => `  ${i.record}${i.field ? ' ' + i.field : ''}: ${i.problem}`).join('\n');
+        const more = left.length > 5 ? `\n  and ${left.length - 5} more` : '';
+        const what = left.length === 1 ? 'one value that breaks' : `${left.length} values that break`;
+        if (!confirm(`This file still has ${what} the specification:\n\n${list}${more}\n\nThe tool could not repair these, because the specification does not say what the right value is. Download the file anyway?`)) return;
+      }
       const { bytes } = await ask({ type: 'piece', id, piece: p });
       save(new Blob([bytes]), outName(file.name, res, p));
     } }, res.pieces > 1 ? `Download file ${p + 1}` : 'Download repaired file'));
@@ -398,7 +411,7 @@ function recordView(r, ctx) {
 }
 
 function fieldCell(r, f, ctx, card) {
-  const plain = f.omitted ? el('span', { class: 'dim' }, 'not present') : f.missing ? el('span', { class: 'dim' }, 'missing') : el('span', { class: 'mono' }, f.v);
+  const plain = f.omitted ? el('span', { class: 'dim' }, 'not present') : f.missing ? el('span', { class: 'dim' }, 'missing') : f.t ? el('span', { class: 'mono', title: `${f.v} seconds since 1 January 1970, in the tester's local time` }, f.t, el('span', { class: 'dim' }, ` (${f.v})`)) : el('span', { class: 'mono' }, f.v, ...(f.d ? [el('span', { class: 'dim' }, ` (${f.d})`)] : []));
   const cell = el('span', { title: `${f.n}${f.mark ? ' – ' + f.mark : ''}`, 'data-f': f.n }, el('i', {}, f.n + ' '));
   if (f.mark) cell.append(el('span', { class: 'mk' + (f.mark.startsWith('edited') ? ' me' : '') }, plain, ` (${f.mark})`));
   else cell.append(plain);
@@ -415,7 +428,7 @@ function fieldCell(r, f, ctx, card) {
 }
 
 function openEditor(cell, r, f, ctx) {
-  const input = el('input', { type: 'text', value: f.missing || f.omitted ? '' : f.v, 'aria-label': `New value for ${f.n}`, class: 'edit-in' });
+  const input = el('input', { type: 'text', value: f.missing || f.omitted ? '' : (f.t || f.v), 'aria-label': `New value for ${f.n}`, class: 'edit-in' });
   const hint = el('div', { class: 'hint' }, f.h || '');
   const err = el('div', { class: 'err', role: 'alert' });
   const buttons = el('div', { class: 'row' });
@@ -440,7 +453,26 @@ function openEditor(cell, r, f, ctx) {
     ...(f.opt ? [el('button', { type: 'button', class: 'small', onclick: () => send('missing') }, 'Set to missing')] : []),
     el('button', { type: 'button', class: 'small', onclick: cancel }, 'Cancel'));
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send('set'); } else if (e.key === 'Escape') cancel(); });
-  const box = el('div', { class: 'editor' }, el('div', {}, el('b', {}, f.n)), input, hint, err, buttons);
+  // A flag byte: one tick box per bit, named as in the specification. The text box and the tick boxes follow each other.
+  let ticks = null;
+  if (f.bits) {
+    const num = (t) => { const s = t.trim(); const n = /^0x/i.test(s) ? parseInt(s.slice(2), 16) : /^\d+$/.test(s) ? parseInt(s, 10) : NaN; return n >= 0 && n <= 255 ? n : null; };
+    const boxes = f.bits.map(([bit, text, fixed]) => {
+      const cb = el('input', { type: 'checkbox', 'aria-label': `Bit ${bit}: ${fixed == null ? text : 'reserved'}` });
+      if (fixed != null) { cb.disabled = true; cb.checked = fixed === 1; }
+      return { bit, cb, fixed, label: el('label', { class: fixed != null ? 'dim' : '' }, cb, ` bit ${bit}: ${fixed == null ? text : `reserved, must be ${fixed}`}`) };
+    });
+    const toBoxes = () => {
+      const n = num(input.value) ?? 0;
+      for (const b of boxes) b.cb.checked = b.fixed != null ? b.fixed === 1 : !!(n & (1 << b.bit));
+    };
+    const toText = () => { input.value = '0x' + boxes.reduce((n, b) => n | (b.cb.checked ? 1 << b.bit : 0), 0).toString(16).toUpperCase().padStart(2, '0'); };
+    for (const b of boxes) if (b.fixed == null) b.cb.onchange = toText;
+    input.addEventListener('input', toBoxes);
+    toBoxes();
+    ticks = el('div', { class: 'bits' }, ...boxes.map((b) => b.label));
+  }
+  const box = el('div', { class: 'editor' }, el('div', {}, el('b', {}, f.n)), ...(ticks ? [ticks] : []), input, hint, err, buttons);
   cell.replaceWith(box);
   input.focus();
   input.select();

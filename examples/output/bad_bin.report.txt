@@ -7,4 +7,4 @@ by record type (error / warning / info):
   PRR    1 / 0 / 0
 
 severity  position   record field      spec                   problem -> action
-error     90         PRR    HARD_BIN   STDF V4 p.41-42        HARD_BIN 40000 is above the legal maximum 32767 -> kept
+error     90         PRR    HARD_BIN   STDF V4 p.41-42        HARD_BIN 40000 is above the legal maximum 32767 -> left as it is (the spec does not say what the right value is)

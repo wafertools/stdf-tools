@@ -29,7 +29,9 @@ Each line of the table is one defect: where it is (byte offset in an STDF file, 
 
 | Action | Meaning |
 | --- | --- |
-| `kept` | Reported only. The value is not changed. |
+| `left as it is` | A defect that was reported. The value is not changed, because the spec does not say what it should be. |
+| `rewritten` | The input is legal but is written in the standard form (for example line ends or the field separator). No value changes. |
+| `noted` | Something worth knowing, not a defect. Nothing is changed. |
 | `defaulted` | The spec has an encoding for "missing" and it was written. |
 | `placeholder` | The spec has no encoding for "missing" and a stand-in value was written. It is **not a measurement**. |
 | `synthesised` | A record the spec requires was added. |
@@ -64,7 +66,7 @@ Result: `repaired - 13 records read, 0 repaired, 0 dropped, 1 synthesised; 1 err
 
 ```
 severity  position   record field      spec                   problem -> action
-warning   0          FAR    -          STDF V4 p.10           no FAR to give the byte order; it was inferred from how many record headers line up -> kept (Le)
+warning   0          FAR    -          STDF V4 p.10           no FAR to give the byte order; it was inferred from how many record headers line up -> noted (Le)
 error     -          FAR    -          STDF V4 p.14, p.16     the file has no FAR (the first record must be a FAR) -> synthesised (CPU_TYPE 2 from the byte order, STDF_VER 4)
 ```
 
@@ -328,7 +330,7 @@ Result: `repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 err
 
 ```
 severity  position   record field      spec                   problem -> action
-warning   6          MIR    MODE_COD   STDF V4 p.18-20        MODE_COD 'X' is not a defined code (A C D E M P Q, 0-9 for customers) -> kept
+warning   6          MIR    MODE_COD   STDF V4 p.18-20        MODE_COD 'X' is not a defined code (A C D E M P Q, 0-9 for customers) -> left as it is (the spec does not say what the right value is)
 ```
 
 The repaired file compared with the valid file (both shown as ATDF text):
@@ -356,7 +358,7 @@ Result: `repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 err
 
 ```
 severity  position   record field      spec                   problem -> action
-warning   4          FAR    CPU_TYPE   STDF V4 p.16           CPU_TYPE 9 is reserved; byte order taken from the record header -> kept
+warning   4          FAR    CPU_TYPE   STDF V4 p.16           CPU_TYPE 9 is reserved; byte order taken from the record header -> left as it is (the byte order comes from the record header, so the value is not needed to read the file)
 ```
 
 The repaired file compared with the valid file (both shown as ATDF text):
@@ -382,7 +384,7 @@ Result: `repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 1 err
 
 ```
 severity  position   record field      spec                   problem -> action
-error     0          FAR    STDF_VER   STDF V4 p.16           STDF_VER 3: this tool reads STDF version 4 only -> kept
+error     0          FAR    STDF_VER   STDF V4 p.16           STDF_VER 3: this tool reads STDF version 4 only -> left as it is (the spec does not say what the right value is)
 ```
 
 The repaired file compared with the valid file (both shown as ATDF text):
@@ -496,7 +498,7 @@ Result: `repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 1 err
 
 ```
 severity  position   record field      spec                   problem -> action
-error     90         PRR    HARD_BIN   STDF V4 p.41-42        HARD_BIN 40000 is above the legal maximum 32767 -> kept
+error     90         PRR    HARD_BIN   STDF V4 p.41-42        HARD_BIN 40000 is above the legal maximum 32767 -> left as it is (the spec does not say what the right value is)
 ```
 
 The repaired file compared with the valid file (both shown as ATDF text):
@@ -786,8 +788,8 @@ Result: `repaired - 41 records read, 0 repaired, 0 dropped, 1 synthesised; 1 err
 
 ```
 severity  position   record field      spec                   problem -> action
-info      259        FAR    -          STDF V4 p.14           file 2 starts here; the input holds several files joined end to end -> kept (written as a separate file)
-info      510        FAR    -          STDF V4 p.14           file 3 starts here; the input holds several files joined end to end -> kept (written as a separate file)
+info      259        FAR    -          STDF V4 p.14           file 2 starts here; the input holds several files joined end to end -> noted (written as a separate file)
+info      510        FAR    -          STDF V4 p.14           file 3 starts here; the input holds several files joined end to end -> noted (written as a separate file)
 error     -          MRR    -          STDF V4 p.21           the file has no MRR -> synthesised (FINISH_T 0 (the spec's missing time))
 ```
 
@@ -805,7 +807,7 @@ Result: `clean - 34 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error,
 
 ```
 severity  position   record field      spec                   problem -> action
-info      18         FAR    -          STDF V4 p.14           file 2 starts here; the input holds several files joined end to end -> kept (written as a separate file)
+info      18         FAR    -          STDF V4 p.14           file 2 starts here; the input holds several files joined end to end -> noted (written as a separate file)
 ```
 
 [file 1 repaired file](output/two_files_in_one_atdf.fixed_001.atdf) · [file 2 repaired file](output/two_files_in_one_atdf.fixed_002.atdf) · [report](output/two_files_in_one_atdf.report.txt)

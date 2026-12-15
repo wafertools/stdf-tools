@@ -217,3 +217,39 @@ fn identity_edit_over_the_example_files() {
     // A refusal means the value breaks a check the repair keeps and reports, so the number stays small.
     assert!(refused * 20 < ok, "too many refusals: {refused} of {}", ok + refused);
 }
+
+/// A date and time can be typed in place of the seconds; no time zone is applied (STDF V4 p.8).
+#[test]
+fn a_date_and_time_can_be_typed() {
+    for (e, o) in [(E::Le, Order::Le), (E::Be, Order::Be)] {
+        let p = piece(e);
+        let idx = (0..count(&p, o, Format::Stdf)).find(|&i| values(&p, Format::Stdf, o, i).unwrap().0 == "MIR").unwrap();
+        for text in ["2020-01-01 08:00:00", "2020-01-01T08:00", "8:00:00 1-JAN-2020", "1577865600"] {
+            let r = patch(&p, Format::Stdf, o, &[set(idx, "START_T", text)]).unwrap();
+            let (_, f) = values(&r.bytes, Format::Stdf, o, idx).unwrap();
+            assert_eq!(f.iter().find(|x| x.0 == "START_T").unwrap().1.as_deref(), Some("1577865600"), "{text}");
+        }
+        for bad in ["2020-02-30 08:00:00", "2020-01-01 25:00:00", "yesterday"] {
+            let err = patch(&p, Format::Stdf, o, &[set(idx, "START_T", bad)]).err().expect(bad);
+            assert!(err[0].message.contains("not a"), "{bad}: {}", err[0].message);
+        }
+        // TEST_T is a duration, so a date is not accepted there.
+        let prr = (0..count(&p, o, Format::Stdf)).find(|&i| values(&p, Format::Stdf, o, i).unwrap().0 == "PRR").unwrap();
+        assert!(patch(&p, Format::Stdf, o, &[set(prr, "TEST_T", "2020-01-01 08:00:00")]).is_err());
+    }
+}
+
+/// Flag bytes: bits can be set, and a reserved bit must keep the value the spec gives it.
+#[test]
+fn flag_bits_follow_the_spec() {
+    for (e, o) in [(E::Le, Order::Le), (E::Be, Order::Be)] {
+        let p = piece(e);
+        let prr = (0..count(&p, o, Format::Stdf)).find(|&i| values(&p, Format::Stdf, o, i).unwrap().0 == "PRR").unwrap();
+        let r = patch(&p, Format::Stdf, o, &[set(prr, "PART_FLG", "0x08")]).unwrap();
+        let (_, f) = values(&r.bytes, Format::Stdf, o, prr).unwrap();
+        assert_eq!(f.iter().find(|x| x.0 == "PART_FLG").unwrap().1.as_deref(), Some("0x08"));
+        // Bits 5 to 7 of PART_FLG are reserved and must be 0 (STDF V4 p.41-42).
+        let err = patch(&p, Format::Stdf, o, &[set(prr, "PART_FLG", "0x28")]).err().unwrap();
+        assert!(err[0].message.contains("bit 5") && err[0].message.contains("must be 0"), "{}", err[0].message);
+    }
+}

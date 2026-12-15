@@ -251,7 +251,7 @@ pub struct Parsed {
 
 const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;
@@ -260,7 +260,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146097 + doe - 719468
 }
 
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
+pub(crate) fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719468;
     let era = if z >= 0 { z } else { z - 146096 } / 146097;
     let doe = z - era * 146097;
@@ -274,7 +274,7 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 }
 
 /// `hh:mm:ss DD-MMM-YYYY` to seconds since 1 January 1970. The STDF time is "in the local time zone", so no zone is applied.
-fn parse_time(s: &str) -> Option<u32> {
+pub(crate) fn parse_time(s: &str) -> Option<u32> {
     let (t, d) = s.trim().split_once(' ')?;
     let mut tp = t.split(':');
     let (h, mi, se) = (tp.next()?.parse::<i64>().ok()?, tp.next()?.parse::<i64>().ok()?, tp.next()?.parse::<i64>().ok()?);
@@ -749,7 +749,7 @@ fn far_in(f: &[&str], cx: &mut Ctx, scaled: &mut bool) -> Rec {
         cx.err(Severity::Warning, "STDF Version", format!("{:?} is not 4", get(1)), Action::Corrected, Some("4".into()));
     }
     if get(2) != "2" {
-        cx.err(Severity::Info, "ATDF Version", format!("version {:?}; this tool reads ATDF version 2", get(2)), Action::Kept, None);
+        cx.err(Severity::Info, "ATDF Version", format!("version {:?}; this tool reads ATDF version 2", get(2)), Action::Noted, None);
     }
     match get(3) {
         "" | "S" => *scaled = true,

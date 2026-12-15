@@ -137,7 +137,7 @@ fn detect_order(d: &[u8], rep: &mut Report) -> Result<(Order, bool), String> {
                     "STDF V4 p.16",
                     format!("CPU_TYPE {cpu} is reserved; byte order taken from the record header"),
                     Action::Kept,
-                    None,
+                    Some("the byte order comes from the record header, so the value is not needed to read the file".into()),
                 ),
                 _ => rep.add(
                     Severity::Info,
@@ -146,7 +146,7 @@ fn detect_order(d: &[u8], rep: &mut Report) -> Result<(Order, bool), String> {
                     Some("CPU_TYPE"),
                     "STDF V4 p.16",
                     format!("CPU_TYPE {cpu} is a customer code; byte order taken from the record header"),
-                    Action::Kept,
+                    Action::Noted,
                     None,
                 ),
             }
@@ -182,7 +182,7 @@ fn detect_order(d: &[u8], rep: &mut Report) -> Result<(Order, bool), String> {
         None,
         "STDF V4 p.10",
         "no FAR to give the byte order; it was inferred from how many record headers line up",
-        Action::Kept,
+        Action::Noted,
         Some(format!("{:?}", o)),
     );
     Ok((o, false))
@@ -342,7 +342,7 @@ fn push(recs: &mut crate::fold::Sink, typ: u8, sub: u8, body: &[u8], order: Orde
         let custom = typ >= 200 || sub >= 200;
         let reserved = typ == 180 || typ == 181;
         if !custom && !reserved {
-            rep.add(Severity::Warning, Some(at as u64), &code_name(typ, sub), None, "STDF V4 p.6-7", "record type is not defined by the spec", Action::Kept, None);
+            rep.add(Severity::Warning, Some(at as u64), &code_name(typ, sub), None, "STDF V4 p.6-7", "record type is not defined by the spec", Action::Kept, Some("the tool cannot know what the record means, so its bytes are left as written".into()));
         }
     }
     let mut rec = decode(typ, sub, body, order, at as u64, rep);

@@ -92,3 +92,5 @@ button.small { padding: 1px 8px; font-size: 12.5px; }
 td button.link { text-align: left; padding: 0; text-decoration: underline; }
 .pager { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 8px 0; }
 .fields > span.bad { outline: 2px solid var(--err, #c0392b); outline-offset: 2px; border-radius: 4px; background: color-mix(in srgb, var(--err, #c0392b) 14%, transparent); }
+.editor .bits { display: grid; gap: 2px; margin: 6px 0; font-size: 13px; }
+.editor .bits label { display: flex; gap: 6px; align-items: flex-start; }

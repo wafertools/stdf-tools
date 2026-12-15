@@ -126,6 +126,8 @@ Tick **Edit** on the Records tab to change values in the repaired file.
 - Edited values are highlighted blue and stay marked through later edits, as do the values the tool wrote. The report lists
   each edit with its old and new value. **Revert all edits**
   returns to the repaired file.
+- Date and time fields (`SETUP_T`, `START_T`, `FINISH_T`, `MOD_TIM`) show as a date and time next to the stored seconds, and accept either. STDF stores the tester's local time, so no time zone is applied.
+- Flag fields (`TEST_FLG`, `PARM_FLG`, `OPT_FLAG`, `PART_FLG`) list the meaning of each set bit next to the byte. The editor has a tick box for each bit, named as in the specification. A reserved bit must keep the value the spec gives it, and other values are refused.
 - Editing works on files up to 200 MB. Larger files can be viewed but not edited. Edits are kept only while the page is open.
 
 The file is changed byte by byte: records that are not edited are copied as they are.
