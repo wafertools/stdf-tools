@@ -62,8 +62,6 @@ pub fn decompress(data: Vec<u8>) -> Result<Vec<u8>, String> {
 }
 
 pub struct Outcome {
-    /// The repaired file when the input held exactly one file; `None` when nothing could be recovered or the input was split.
-    pub output: Option<Vec<u8>>,
     /// Every repaired file, in order. One entry unless several files were found joined end to end.
     pub pieces: Vec<Vec<u8>>,
     /// The records of each repaired file, for showing their values.
@@ -74,11 +72,17 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    /// The repaired file when the input held exactly one file; `None` when nothing could be recovered or the input was split.
+    /// A view of `pieces`, not a second copy: on a large file a copy would double the memory the result takes.
+    pub fn output(&self) -> Option<&Vec<u8>> {
+        if self.pieces.len() == 1 { self.pieces.first() } else { None }
+    }
+
     fn failed(report: Report) -> Outcome {
-        Outcome { output: None, pieces: Vec::new(), groups: Vec::new(), order: record::Order::Le, report }
+        Outcome { pieces: Vec::new(), groups: Vec::new(), order: record::Order::Le, report }
     }
     fn done(pieces: Vec<Vec<u8>>, groups: Vec<Vec<record::Rec>>, order: record::Order, report: Report) -> Outcome {
-        Outcome { output: if pieces.len() == 1 { pieces.first().cloned() } else { None }, pieces, groups, order, report }
+        Outcome { pieces, groups, order, report }
     }
 }
 

@@ -38,10 +38,10 @@ fn valid_atdf_is_clean() {
 #[test]
 fn converts_to_stdf_and_back() {
     let o = run(VALID.as_bytes(), Some(Format::Stdf));
-    let stdf = o.output.unwrap();
+    let stdf = o.output().unwrap().clone();
     let back = repair_bytes("t.stdf", &stdf, Some(Format::Stdf), &Options { to: Some(Format::Atdf), audit_time: None, ..Options::default() });
     assert_eq!(back.report.exit_code(), 0, "{:?}", back.report.issues);
-    let text = String::from_utf8(back.output.unwrap()).unwrap();
+    let text = String::from_utf8(back.output().unwrap().clone()).unwrap();
     for line in ["FAR:A|4|2|S", "PRR:1|1|1|1|P|1|1|3|4", "PTR:1001|1|2|9.5|F||leak||H|nA|0|5", "MRR:8:10:00 1-JAN-2020"] {
         assert!(text.lines().any(|l| l == line), "missing {line}\n{text}");
     }
@@ -51,7 +51,7 @@ fn converts_to_stdf_and_back() {
 fn truncate_at_every_byte() {
     for n in 0..VALID.len() {
         let o = run(&VALID.as_bytes()[..n], None);
-        if let Some(out) = &o.output {
+        if let Some(out) = o.output() {
             let again = run(out, None);
             let changed: Vec<_> = again.report.issues.iter().filter(|i| i.action.changes_file() && i.problem != "audit trail record added").collect();
             assert!(changed.is_empty(), "cut at {n}: second pass changed {changed:?}");
@@ -65,7 +65,7 @@ fn damaged_values_are_reported() {
         let bad = VALID.replacen(from, to, 1);
         let o = run(bad.as_bytes(), None);
         assert!(o.report.issues.iter().any(|i| i.severity != stdf_repair::report::Severity::Info && i.action.changes_file()), "{from} -> {to} went unnoticed");
-        assert!(o.output.is_some());
+        assert!(o.output().is_some());
     }
 }
 
@@ -74,7 +74,7 @@ fn missing_lines_are_synthesised() {
     for (i, _) in VALID.lines().enumerate() {
         let bad: String = VALID.lines().enumerate().filter(|(k, _)| *k != i).map(|(_, l)| format!("{l}\n")).collect();
         let o = run(bad.as_bytes(), None);
-        let out = o.output.unwrap_or_default();
+        let out = o.output().cloned().unwrap_or_default();
         let again = run(&out, None);
         assert!(again.report.issues.iter().all(|x| !x.action.changes_file() || x.problem == "audit trail record added"), "line {i}: {:?}", again.report.issues);
     }
@@ -106,7 +106,7 @@ fn atdf_files_joined_end_to_end_are_split() {
     let o = run(two.as_bytes(), None);
     assert_eq!(o.pieces.len(), 2);
     assert_eq!(o.pieces[0], o.pieces[1]);
-    assert_eq!(o.pieces[0], run(VALID.as_bytes(), None).output.unwrap());
+    assert_eq!(o.pieces[0], run(VALID.as_bytes(), None).output().unwrap().clone());
     let o = run(two.as_bytes(), Some(Format::Stdf));
     assert_eq!(o.pieces.len(), 2);
 }

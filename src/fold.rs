@@ -11,6 +11,8 @@ pub(crate) struct Sink {
     packed_only: bool,
     atdf: Option<(char, bool)>,
     /// Records of parts that are still open, packed, in input order. Bounded: past `PENDING_MAX` they are kept one by one.
+    /// A touchdown on many sites holds every site's tests between its PIRs and PRRs (128 sites of 20,000 tests is 2.5 million
+    /// records), so the bound is high: held records are kept either way, and a low bound only stops a wide lot from folding.
     pending: Vec<Rec>,
     pending_end: usize,
     pend_start: usize,
@@ -23,7 +25,7 @@ pub(crate) struct Sink {
     orphans: Vec<(u64, u64)>,
 }
 
-const PENDING_MAX: usize = 50_000;
+const PENDING_MAX: usize = 5_000_000;
 
 impl Sink {
     pub(crate) fn new(fold: bool, packed_only: bool, atdf: Option<(char, bool)>) -> Sink {

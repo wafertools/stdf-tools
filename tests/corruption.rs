@@ -14,7 +14,7 @@ fn opts() -> Options {
 
 fn repair(d: &[u8]) -> (Option<Vec<u8>>, stdf_repair::report::Report) {
     let o = repair_bytes("t", d, Some(Format::Stdf), &opts());
-    (o.output, o.report)
+    (o.output().cloned(), o.report)
 }
 
 /// Repair, then repair the result: the second pass must change nothing.
@@ -165,8 +165,8 @@ fn unclosed_part_can_be_dropped_instead_of_closed() {
     assert!(drop.report.issues.iter().any(|i| i.rec == "PIR" && i.action == stdf_repair::report::Action::Dropped));
     assert!(drop.report.issues.iter().any(|i| i.rec == "WRR" && i.field.as_deref() == Some("PART_CNT") && i.action == stdf_repair::report::Action::Corrected));
     assert!(drop.report.issues.iter().any(|i| i.rec == "PCR" && i.field.as_deref() == Some("PART_CNT") && i.action == stdf_repair::report::Action::Corrected));
-    let out = drop.output.unwrap();
-    assert!(out.len() < keep.output.unwrap().len());
+    let out = drop.output().unwrap().clone();
+    assert!(out.len() < keep.output().unwrap().len());
     assert_idempotent("dropped part", &out);
 }
 
@@ -262,4 +262,45 @@ fn a_summary_pcr_counts_every_site() {
         let (_, rep) = repair(&v.concat());
         assert!(rep.issues.iter().any(|i| i.field.as_deref() == Some("PART_CNT")), "{:?}", rep.issues);
     }
+}
+
+/// A parallel-test lot writes every site's tests between the PIRs and the PRRs, so one touchdown can hold
+/// more records than any small fixed limit. Such a lot must still be left in the input, not held record by record.
+#[test]
+fn a_wide_parallel_touchdown_is_still_folded() {
+    use stdf_repair::{repair_bytes, Format};
+    let recs = common::valid_records(common::E::Le);
+    let find = |t: u8, s: u8| recs.iter().find(|r| r[2] == t && r[3] == s).expect("template record").clone();
+    let (pir, ptr, prr) = (find(5, 10), find(15, 10), find(5, 20));
+    let first_pir = recs.iter().position(|r| r[2] == 5 && r[3] == 10).unwrap();
+    let last_prr = recs.iter().rposition(|r| r[2] == 5 && r[3] == 20).unwrap();
+    let with_site = |t: &[u8], head_at: usize, site: u8| {
+        let mut v = t.to_vec();
+        v[head_at + 1] = site;
+        v
+    };
+    let mut d: Vec<u8> = recs[..first_pir].concat();
+    for _touchdown in 0..2 {
+        for site in 1..=4u8 {
+            d.extend(with_site(&pir, 4, site));
+        }
+        // 4 sites x 13,000 tests: 52,000 test records between the PIRs and the PRRs.
+        for test in 0..13_000u32 {
+            for site in 1..=4u8 {
+                let mut p = with_site(&ptr, 8, site);
+                p[4..8].copy_from_slice(&(1000 + test).to_le_bytes());
+                d.extend(p);
+            }
+        }
+        for site in 1..=4u8 {
+            d.extend(with_site(&prr, 4, site));
+        }
+    }
+    d.extend(recs[last_prr + 1..].concat());
+    let opts = Options { audit_time: Some(1), ..Options::default() };
+    let on = repair_bytes("t", &d, Some(Format::Stdf), &opts);
+    let off = repair_bytes("t", &d, Some(Format::Stdf), &Options { audit_time: Some(1), fold_runs: false, ..Options::default() });
+    assert_eq!(on.pieces, off.pieces, "folding changed the output");
+    let held: usize = on.groups.iter().map(|g| g.len()).sum();
+    assert!(held < 1000, "{held} records held: the touchdown was not folded");
 }
