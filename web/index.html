@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>stdf-tools</title>
-<meta name="description" content="Repair damaged or incomplete STDF and ATDF test data files in your browser. Files stay on your computer.">
+<meta name="description" content="Inspect and repair STDF and ATDF test data files in your browser. Files stay on your computer.">
 <link rel="icon" href="assets/favicon.ico" sizes="any">
 <link rel="icon" href="assets/favicon-32.png" type="image/png" sizes="32x32">
 <link rel="icon" href="assets/favicon-16.png" type="image/png" sizes="16x16">
@@ -28,34 +28,33 @@
     <span>or click to choose files. Compressed files (.gz, .bz2) are fine.</span>
   </label>
   <div id="warn" class="notice" hidden></div>
-
-  <fieldset>
-    <legend>Options</legend>
-    <label class="row">Output format
-      <select id="o-to">
-        <option value="keep">Same as the input</option>
-        <option value="stdf">STDF</option>
-        <option value="atdf">ATDF</option>
-      </select>
-    </label>
-    <label><input type="checkbox" id="o-synth" checked> Add records the file is missing (FAR, MIR, PIR, PRR, WIR, WRR, PCR, MRR)</label>
-    <label><input type="checkbox" id="o-unclosed"> Remove parts that never finished, instead of closing them</label>
-    <label><input type="checkbox" id="o-unknown"> Remove records with unknown types</label>
-    <label><input type="checkbox" id="o-atr" checked> Add an audit record (ATR) when the file changes</label>
-    <p class="hint">Every repair follows the STDF or ATDF specification, and the report names the section. A value the
-    specification cannot express is written as a marked placeholder, never as a measurement.</p>
-  </fieldset>
+  <section class="can" aria-labelledby="can-h">
+    <h2 id="can-h">What you can do</h2>
+    <ul>
+      <li><b>Inspect</b> a file: what it holds, and whether it is sound.</li>
+      <li><b>Repair</b> a damaged or incomplete file, with a report that names the specification section for every change.</li>
+      <li><b>Convert</b> between STDF and ATDF.</li>
+    </ul>
+    <p class="hint">Every repair follows the STDF or ATDF specification. A value the specification cannot express is written as a
+    marked placeholder, never as a measurement.</p>
+  </section>
 </main>
 
 <main id="results" hidden>
-  <aside>
-    <button id="again" class="link">&larr; Choose other files</button>
-    <ul id="files"></ul>
-    <button id="zip" hidden>Download all as zip</button>
+  <aside aria-label="Files">
+    <h2 id="files-h">Files <span id="files-n"></span></h2>
+    <ul id="files" aria-labelledby="files-h"></ul>
+    <p id="files-note" class="hint" hidden></p>
+    <div class="side-actions">
+      <button id="add" type="button">Add files</button>
+      <button id="zip" type="button" hidden>Download all as zip</button>
+      <button id="again" type="button" class="bare">Start again</button>
+    </div>
   </aside>
-  <section id="detail"></section>
+  <section id="detail" aria-label="Selected file"></section>
 </main>
 
+<div id="live" class="sr" role="status" aria-live="polite"></div>
 <div id="busy" hidden role="status"><span id="busy-text">Working&hellip;</span></div>
 <script type="module" src="app.js"></script>
 </body>

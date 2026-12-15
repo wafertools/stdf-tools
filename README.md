@@ -189,3 +189,15 @@ cargo test
 The STDF test files are written byte by byte from the spec, not from the tool's own layout tables, so a mistake in a
 table cannot hide itself. They are cut at every byte, have each record removed, have lengths damaged and bytes flipped.
 Each test checks that nothing crashes, that defects are reported, and that repairing the repaired file changes nothing.
+
+The web page has its own test, which drives it in a real Chrome: it loads every example file, visits every tab, fails on any
+console error, and checks that the repaired file the page offers is byte for byte the file the command-line program writes.
+It needs the browser module and the release binary first:
+
+```
+wasm-pack build -t web --release --out-dir web/pkg --no-default-features --features wasm
+cargo build --release
+cd tests/web && npm install && npm test
+```
+
+Set `CHROME_PATH` if Chrome is not in one of the usual places.

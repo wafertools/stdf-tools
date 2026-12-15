@@ -5,7 +5,9 @@ const GB = 1024 ** 3;
 const worker = new Worker('./worker.js', { type: 'module' });
 let nextReq = 1;
 const waiting = new Map();
-const repaired = new Map(); // id -> { file, res }
+// Every loaded file: { id, file, info (the Inspect summary), text, res (the repaired file, once made), opts, ... }
+const files = new Map();
+let nextId = 1;
 let current = null;
 let hideMissing = false;
 
@@ -16,7 +18,7 @@ worker.onmessage = (e) => {
   waiting.delete(m.req ?? `r${m.id}`);
   m.type === 'error' ? w.reject(new Error(m.message)) : w.resolve(m);
 };
-worker.onerror = (e) => alert('The repair engine could not start: ' + (e.message || 'unknown error'));
+worker.onerror = (e) => alert('The engine could not start: ' + (e.message || 'unknown error'));
 
 function ask(msg, transfer, key) {
   const req = key ?? nextReq++;
@@ -40,10 +42,40 @@ function el(tag, attrs = {}, ...kids) {
 function size(n) {
   return n >= GB ? (n / GB).toFixed(2) + ' GB' : n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
 }
+const num = (n) => (n == null ? '–' : Number(n).toLocaleString('en-GB'));
+const plural = (n, word) => `${num(n)} ${word}${n === 1 ? '' : 's'}`;
+const when = (t) => (t ? new Date(t * 1000).toISOString().slice(0, 19).replace('T', ' ') : '–');
+const say = (text) => { $('live').textContent = ''; setTimeout(() => { $('live').textContent = text; }, 30); };
+const busy = (text) => { $('busy').hidden = !text; if (text) $('busy-text').textContent = text; };
 
-function options() {
-  const to = $('o-to').value;
-  return { format: 'auto', to: to === 'keep' ? 'keep' : to, synthesise: $('o-synth').checked, dropUnknown: $('o-unknown').checked, dropUnclosed: $('o-unclosed').checked, addAtr: $('o-atr').checked };
+const HEALTH = ['Clean', 'Repairable', 'Unreadable'];
+const defaultOpts = () => ({ format: 'auto', to: 'keep', synthesise: true, dropUnknown: false, dropUnclosed: false, addAtr: true });
+
+// ---- tabs (WAI-ARIA tabs pattern: roving focus, arrow keys, Home and End) -------------------------------------------
+function tabset(label, names, active, idBase, onOpen) {
+  const list = el('div', { role: 'tablist', 'aria-label': label });
+  const panel = el('div', { role: 'tabpanel', id: idBase + '-panel' });
+  const slug = (n) => `${idBase}-tab-${n.toLowerCase().replace(/\W+/g, '-')}`;
+  const btns = names.map((n) => el('button', { role: 'tab', type: 'button', id: slug(n), 'aria-controls': idBase + '-panel', onclick: () => open(n) }, n));
+  list.append(...btns);
+  let token = 0;
+  const open = (n) => {
+    btns.forEach((b) => { const on = b.textContent === n; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; });
+    panel.setAttribute('aria-labelledby', slug(n));
+    panel.textContent = '';
+    const mine = ++token;
+    onOpen(n, panel, () => mine === token);
+  };
+  list.addEventListener('keydown', (e) => {
+    const i = btns.indexOf(document.activeElement);
+    if (i < 0) return;
+    const to = { ArrowRight: (i + 1) % btns.length, ArrowLeft: (i + btns.length - 1) % btns.length, Home: 0, End: btns.length - 1 }[e.key];
+    if (to == null) return;
+    e.preventDefault();
+    btns[to].focus();
+    open(btns[to].textContent);
+  });
+  return { list, panel, open, start: () => open(active) };
 }
 
 // ---- start screen ----------------------------------------------------------------------------------------------
@@ -52,82 +84,116 @@ drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' '
 drop.addEventListener('click', (e) => { if (e.target !== $('pick')) { e.preventDefault(); $('pick').click(); } });
 for (const t of ['dragenter', 'dragover']) drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add('over'); });
 for (const t of ['dragleave', 'drop']) drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove('over'); });
-drop.addEventListener('drop', (e) => run([...e.dataTransfer.files]));
-$('pick').addEventListener('change', (e) => run([...e.target.files]));
+drop.addEventListener('drop', (e) => load([...e.dataTransfer.files]));
+$('pick').addEventListener('change', (e) => { const list = [...e.target.files]; e.target.value = ''; load(list); });
+$('add').addEventListener('click', () => $('pick').click());
 $('again').addEventListener('click', () => {
-  for (const id of repaired.keys()) worker.postMessage({ type: 'free', id });
-  repaired.clear();
+  if ([...files.values()].some((x) => x.res?.edited) && !confirm('Some files have edits that are not saved. Start again and lose them?')) return;
+  for (const id of files.keys()) worker.postMessage({ type: 'free', id });
+  files.clear();
+  current = null;
   $('results').hidden = true;
   $('start').hidden = false;
-  $('pick').value = '';
+  say('Cleared. Choose files to start.');
 });
 
-async function run(files) {
-  if (!files.length) return;
-  const total = files.reduce((a, f) => a + f.size, 0);
+async function load(list) {
+  if (!list.length) return;
   const warn = $('warn');
   warn.hidden = true;
-  const tooBig = files.find((f) => f.size > 3 * GB);
+  const tooBig = list.find((f) => f.size > 3 * GB);
   if (tooBig) {
-    warn.textContent = `${tooBig.name} is ${size(tooBig.size)}. A browser tab can use at most 4 GB of memory, so files over 3 GB cannot be repaired here. Use the command-line tool for this file.`;
+    warn.textContent = `${tooBig.name} is ${size(tooBig.size)}. A browser tab can use at most 4 GB of memory, so files over 3 GB cannot be opened here. Use the command-line tool for this file.`;
     warn.hidden = false;
+    $('start').hidden ? alert(warn.textContent) : null;
     return;
   }
-  if (total > GB && !confirm(`These files are ${size(total)} in total. The browser needs about the same amount of memory again to repair them, and may stop if the files are badly damaged. Continue?`)) return;
+  const held = [...files.values()].reduce((a, x) => a + x.file.size, 0);
+  const total = list.reduce((a, f) => a + f.size, 0) + held;
+  if (total > GB && !confirm(`The files are ${size(total)} in total. The browser needs about the same amount of memory again to work on them, and may stop if the files are badly damaged. Continue?`)) return;
 
-  $('busy').hidden = false;
-  repaired.clear();
-  const opts = options();
-  let n = 0;
-  for (const file of files) {
-    $('busy-text').textContent = `Repairing ${file.name} (${++n} of ${files.length})…`;
-    const id = n;
-    try {
-      const buf = await file.arrayBuffer();
-      const res = await ask({ type: 'repair', id, name: file.name, buf, opts }, [buf], `r${id}`);
-      repaired.set(id, { file, res, editing: false, opts });
-    } catch (err) {
-      repaired.set(id, { file, res: { exit: 2, fatal: String(err.message), pieces: 0, sizes: [], ext: 'stdf', report: { summary: {}, issues: [] }, seconds: 0 }, editing: false, opts });
-    }
-  }
-  $('busy').hidden = true;
-  showResults();
-}
-
-// ---- results ---------------------------------------------------------------------------------------------------
-const EXIT = ['No problems found', 'Repaired', 'Cannot be repaired'];
-
-function showResults() {
+  const first = !files.size;
   $('start').hidden = true;
   $('results').hidden = false;
+  const added = list.map((file) => {
+    const entry = { id: nextId++, file, info: null, text: '', res: null, opts: defaultOpts(), editing: false };
+    files.set(entry.id, entry);
+    return entry;
+  });
+  renderList();
+  let n = 0;
+  for (const entry of added) {
+    $('files-note').hidden = false;
+    $('files-note').textContent = `Reading ${++n} of ${added.length}…`;
+    say($('files-note').textContent);
+    try {
+      const buf = await entry.file.arrayBuffer();
+      const m = await ask({ type: 'load', id: entry.id, name: entry.file.name, buf }, [buf]);
+      entry.info = m.info;
+      entry.text = m.text;
+    } catch (err) {
+      entry.info = { exit_code: 2, fatal: String(err.message), files: [], top_defects: [], errors: 1, warnings: 0, format: '', bytes: 0 };
+    }
+    renderList();
+    if (first && entry === added[0]) select(entry.id);
+  }
+  $('files-note').hidden = true;
+  say(`${plural(added.length, 'file')} read.`);
+  memoryNote();
+}
+
+function memoryNote() {
+  const held = [...files.values()].reduce((a, x) => a + x.file.size, 0);
+  const note = $('files-note');
+  note.hidden = held <= GB;
+  if (held > GB) note.textContent = `${size(held)} is held in memory. Remove files you no longer need.`;
+}
+
+function renderList() {
   const ul = $('files');
   ul.textContent = '';
-  for (const [id, { file, res }] of repaired) {
-    const b = el('button', { type: 'button', 'aria-current': 'false' },
-      el('span', { class: `badge b${res.exit}` }, EXIT[res.exit]), file.name, el('small', {}, size(file.size)));
-    b.addEventListener('click', () => select(id));
-    ul.append(el('li', {}, b));
+  $('files-n').textContent = `(${files.size})`;
+  for (const [id, e] of files) {
+    const h = e.info ? e.info.exit_code : null;
+    const joined = e.info && e.info.files && e.info.files.length > 1 ? ` · ${e.info.files.length} files joined` : '';
+    const b = el('button', { type: 'button', 'aria-current': String(id === current) },
+      el('span', { class: h == null ? 'badge' : `badge b${h}` }, h == null ? 'Reading' : HEALTH[h]),
+      el('span', { class: 'name' }, e.file.name), el('small', {}, size(e.file.size) + joined));
+    b.addEventListener('click', () => { if (e.info) select(id); });
+    const rm = el('button', { type: 'button', class: 'bare small', 'aria-label': `Remove ${e.file.name}`, onclick: () => remove(id) }, 'Remove');
+    ul.append(el('li', {}, b, rm));
   }
-  const pieces = [...repaired.values()].reduce((a, r) => a + r.res.pieces, 0);
+  const pieces = [...files.values()].reduce((a, x) => a + (x.res ? x.res.pieces : 0), 0);
   $('zip').hidden = pieces < 2;
-  select(repaired.keys().next().value);
+}
+
+function remove(id) {
+  const e = files.get(id);
+  if (e?.res?.edited && !confirm(`${e.file.name} has edits that are not saved. Remove it and lose them?`)) return;
+  worker.postMessage({ type: 'free', id });
+  files.delete(id);
+  if (!files.size) { $('again').click(); return; }
+  renderList();
+  memoryNote();
+  if (current === id) select(files.keys().next().value);
+  say(`${e.file.name} removed.`);
 }
 
 $('zip').addEventListener('click', async () => {
-  $('busy').hidden = false;
-  $('busy-text').textContent = 'Building the zip file…';
-  const files = [];
+  busy('Building the zip file…');
+  const out = [];
   const used = new Set();
-  for (const [id, { file, res }] of repaired) {
+  for (const [id, { file, res }] of files) {
+    if (!res) continue;
     for (let p = 0; p < res.pieces; p++) {
       const { bytes } = await ask({ type: 'piece', id, piece: p });
-      files.push({ name: unique(used, outName(file.name, res, p)), bytes });
+      out.push({ name: unique(used, outName(file.name, res, p)), bytes });
     }
     const { text } = await ask({ type: 'text', id });
-    files.push({ name: unique(used, stem(file.name) + '.report.txt'), bytes: new TextEncoder().encode(text) });
+    out.push({ name: unique(used, stem(file.name) + '.report.txt'), bytes: new TextEncoder().encode(text) });
   }
-  $('busy').hidden = true;
-  save(zip(files), 'stdf-tools-results.zip');
+  busy('');
+  save(zip(out), 'stdf-tools-results.zip');
 });
 
 function stem(name) { return name.replace(/\.(gz|bz2)$/i, '').replace(/\.(stdf|atdf|std|atd)$/i, ''); }
@@ -155,26 +221,180 @@ function save(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 
-function select(id, tab = 'Issues') {
+
+// ---- one file ----------------------------------------------------------------------------------------------------
+function select(id, tab = 'Inspect', focus = true) {
   current = id;
-  [...$('files').children].forEach((li, i) => li.firstChild.setAttribute('aria-current', String([...repaired.keys()][i] === id)));
-  const entry = repaired.get(id);
-  const { file, res } = entry;
-  const s = res.report.summary || {};
+  renderList();
+  const entry = files.get(id);
+  const { file, info } = entry;
   const d = $('detail');
   d.textContent = '';
-  d.append(el('h2', {}, file.name), el('div', {}, el('span', { class: `badge b${res.exit}` }, EXIT[res.exit]),
-    `${res.report.format || ''} · ${size(file.size)} · ${res.seconds.toFixed(2)} s`));
-  if (res.fatal) {
-    d.append(el('div', { class: 'notice' }, res.fatal));
-    return;
+  const title = el('h2', { tabindex: '-1' }, file.name);
+  d.append(title, el('div', {}, el('span', { class: `badge b${info.exit_code}` }, HEALTH[info.exit_code]),
+    `${info.format || ''} · ${size(file.size)}`));
+  const readable = info.exit_code !== 2;
+  const names = readable ? ['Inspect', 'Repair', 'Records', 'Original'] : ['Inspect', 'Original'];
+  const tabs = tabset('Views of this file', names, names.includes(tab) ? tab : 'Inspect', `f${id}`, (name, panel, live) => {
+    if (name === 'Inspect') panel.append(inspectView(entry));
+    else if (name === 'Repair') panel.append(repairView(entry));
+    else if (name === 'Records') {
+      (async () => {
+        if (!entry.res) { panel.append(el('p', { class: 'dim' }, 'Repairing the file with the default options first…')); await runRepair(entry); }
+        if (!live()) return;
+        panel.textContent = '';
+        panel.append(el('p', { class: 'hint' }, 'Showing the repaired file.'), recordsView(id, entry));
+      })();
+    } else if (name === 'Original') panel.append(originalView(file));
+  });
+  entry.show = (name) => tabs.open(name);
+  d.append(tabs.list);
+  if (!readable) d.append(el('p', { class: 'hint' }, 'Repair and Records are not available because this file cannot be read.'));
+  d.append(tabs.panel);
+  tabs.start();
+  if (focus) title.focus({ preventScroll: true });
+}
+
+async function runRepair(entry) {
+  busy(`Repairing ${entry.file.name}…`);
+  const t0 = performance.now();
+  try {
+    entry.res = await ask({ type: 'repair', id: entry.id, opts: entry.opts });
+    entry.res.seconds = (performance.now() - t0) / 1000;
+    entry.repairedWith = JSON.stringify(entry.opts);
+    entry.bad = null;
+    const s = entry.res.report.summary || {};
+    say(entry.res.fatal ? 'Repair failed: the file cannot be recovered.' : `Repair finished: ${plural(s.errors ?? 0, 'error')}, ${plural(s.warnings ?? 0, 'warning')}.`);
+  } catch (err) {
+    entry.res = { exit: 2, fatal: String(err.message), pieces: 0, sizes: [], ext: 'stdf', report: { summary: {}, issues: [] }, seconds: 0 };
+  } finally {
+    busy('');
   }
+  renderList();
+}
+
+// ---- Inspect -----------------------------------------------------------------------------------------------------
+function table(caption, heads, rows, numeric = []) {
+  const t = el('table', {}, el('caption', { class: 'sr' }, caption),
+    el('thead', {}, el('tr', {}, ...heads.map((h, i) => el('th', { scope: 'col', class: numeric.includes(i) ? 'num' : '' }, h)))));
+  const body = el('tbody');
+  for (const r of rows.slice(0, 2000)) body.append(el('tr', {}, ...r.map((c, i) => (c instanceof Node ? el('td', { class: numeric.includes(i) ? 'num' : '' }, c) : el('td', { class: numeric.includes(i) ? 'num' : '' }, String(c))))));
+  t.append(body);
+  const wrap = el('div', { class: 'scroll', role: 'region', 'aria-label': caption, tabindex: '0' }, t);
+  return rows.length > 2000 ? el('div', {}, wrap, el('p', { class: 'hint' }, `Showing the first 2,000 of ${num(rows.length)} rows. The JSON summary has all of them.`)) : wrap;
+}
+
+function compare(stated, measured, differs) {
+  if (stated == null) return el('span', {}, 'Not stated');
+  return differs ? el('span', { class: 'differs' }, 'Differs') : el('span', { class: 'match' }, 'Match');
+}
+
+function inspectView(entry) {
+  const { info, file } = entry;
+  const w = el('div');
+  const h = info.exit_code;
+  const msg = h === 0 ? 'Clean: no defects found.' : h === 1 ? `Repairable: ${plural(info.errors, 'error')}, ${plural(info.warnings, 'warning')}.` : `Unreadable: ${info.fatal || 'the file cannot be read'}.`;
+  const box = el('div', { class: `health h${h}` }, el('b', {}, msg));
+  if (info.top_defects.length) {
+    box.append(el('ul', {}, ...info.top_defects.map((x) => el('li', {}, `${num(x.count)} × ${x.record}: ${x.problem} (${x.spec})`))));
+  }
+  const acts = el('div', { class: 'actions' });
+  if (h === 1) acts.append(el('button', { type: 'button', class: 'primary', onclick: async () => { entry.show('Repair'); await runRepair(entry); entry.show('Repair'); } }, 'Repair this file'));
+  if (h === 0) acts.append(el('button', { type: 'button', onclick: () => entry.show('Repair') }, 'Open the Repair tab'));
+  const base = stem(file.name);
+  acts.append(el('button', { type: 'button', onclick: () => save(new Blob([entry.text], { type: 'text/plain' }), base + '.summary.txt') }, 'Summary (text)'),
+    el('button', { type: 'button', onclick: () => save(new Blob([JSON.stringify(info, null, 2)], { type: 'application/json' }), base + '.summary.json') }, 'Summary (JSON)'));
+  box.append(acts);
+  w.append(box);
+  if (h === 2) return w;
+  if (info.files.length > 1) w.append(el('div', { class: 'notice' }, `This input holds ${info.files.length} files joined end to end. Each is described below.`));
+  info.files.forEach((f, k) => {
+    const s = el('section', { 'aria-label': info.files.length > 1 ? `File ${k + 1} of ${info.files.length}` : 'Contents' });
+    if (info.files.length > 1) s.append(el('h3', {}, `File ${k + 1} of ${info.files.length}`));
+    const stat = (label, v) => el('div', {}, el('b', {}, String(v)), el('span', {}, label));
+    const pct = f.parts ? ` (${((f.passed * 100) / f.parts).toFixed(1)}%)` : '';
+    s.append(el('div', { class: 'summary' }, stat('parts', num(f.parts)), stat('good', num(f.passed) + pct), stat('failed', num(f.failed)),
+      stat('wafers', num(f.wafers.length)), stat('tests', num(f.tests)), stat('records', num(f.records))));
+    s.append(el('h3', {}, 'What the file states, and what was counted'),
+      table('Stated and counted totals', ['', 'Stated', 'Counted', 'Result'], [
+        ['Parts', f.stated_parts == null ? '–' : num(f.stated_parts), num(f.parts), compare(f.stated_parts, f.parts, f.parts_differ)],
+        ['Good parts', f.stated_good == null ? '–' : num(f.stated_good), num(f.passed), compare(f.stated_good, f.passed, f.good_differs)],
+      ], [1, 2]),
+      el('p', { class: 'hint' }, 'Stated totals come from the PCR. A part counts as good when its PRR says it passed.'));
+    const kv = (pairs) => el('dl', { class: 'kv' }, ...pairs.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v || '–')]));
+    s.append(el('h3', {}, 'Lot'), kv([['Lot', f.lot], ['Sublot', f.sublot], ['Part type', f.part_type], ['Job', f.job], ['Tester', f.tester], ['Node', f.node],
+      ['Started', f.start ? when(f.start) + ' (tester local time)' : ''], ['Finished', f.finish ? when(f.finish) + ' (tester local time)' : ''],
+      ['Heads and sites', `${f.heads} head(s), ${f.sites} site(s)`], ['Tests', `${num(f.tests)}, ${num(f.tests_with_limits)} with limits, ${num(f.tests_with_units)} with units`],
+      ['Parts that ended abnormally', num(f.abnormal)], ['Parts with no pass/fail result', num(f.no_pass_fail)]]));
+    if (f.wafers.length) {
+      s.append(el('h3', {}, `Wafers (${num(f.wafers.length)})`), table('Wafers', ['Wafer', 'Head', 'Parts', 'Good', 'Stated parts', 'Started', 'Notes'],
+        f.wafers.map((x) => [x.wafer || '–', x.head, num(x.parts), num(x.passed), x.stated_parts == null ? '–' : num(x.stated_parts), when(x.start),
+          [x.unclosed ? 'No WRR' : '', x.parts_differ ? 'Part count differs' : '', x.good_differs ? 'Good count differs' : ''].filter(Boolean).join(', ')]), [1, 2, 3, 4]));
+      if (f.parts_outside_wafers) s.append(el('p', { class: 'hint' }, `${num(f.parts_outside_wafers)} parts are outside any wafer.`));
+    }
+    for (const [name, rows] of [['Hard bins', f.hard_bins], ['Soft bins', f.soft_bins]]) {
+      if (rows.length) s.append(el('h3', {}, `${name} (${num(rows.length)})`), table(name, ['Bin', 'Parts', 'Pass or fail', 'Name'], rows.map((b) => [b.number, num(b.parts), b.pass_fail || '–', b.name || '–']), [0, 1]));
+    }
+    const counts = Object.entries(f.record_counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    s.append(el('h3', {}, 'Records'), el('ul', { class: 'counts' }, ...counts.map(([k, v]) => el('li', {}, el('b', {}, k), num(v)))));
+    w.append(s);
+  });
+  return w;
+}
+
+// ---- Repair ------------------------------------------------------------------------------------------------------
+function repairView(entry) {
+  const w = el('div');
+  const o = entry.opts;
+  const check = (key, label) => {
+    const c = el('input', { type: 'checkbox' });
+    c.checked = o[key];
+    c.addEventListener('change', () => { o[key] = c.checked; stale(); });
+    return el('label', { class: 'optrow' }, c, ' ' + label);
+  };
+  const to = el('select', {}, el('option', { value: 'keep' }, 'Same as the input'), el('option', { value: 'stdf' }, 'STDF'), el('option', { value: 'atdf' }, 'ATDF'));
+  to.value = o.to;
+  to.addEventListener('change', () => { o.to = to.value; stale(); });
+  const note = el('div', { class: 'notice stale', hidden: '' }, 'The options changed after the last repair. Repair again to use them.');
+  const stale = () => { note.hidden = !(entry.res && entry.repairedWith !== JSON.stringify(o)); };
+  const result = el('div');
+  const go = el('button', { type: 'button', class: 'primary', onclick: async () => {
+    if (entry.res?.edited && !confirm('This file has edits. Repairing again removes them. Continue?')) return;
+    await runRepair(entry);
+    draw();
+    result.querySelector('h3')?.focus();
+  } }, entry.res ? 'Repair again' : 'Repair');
+  w.append(el('fieldset', {}, el('legend', {}, 'Options'),
+    el('label', { class: 'optrow' }, 'Output format ', to),
+    check('synthesise', 'Add records the file is missing (FAR, MIR, PIR, PRR, WIR, WRR, PCR, MRR)'),
+    check('dropUnclosed', 'Remove parts that never finished, instead of closing them'),
+    check('dropUnknown', 'Remove records with unknown types'),
+    check('addAtr', 'Add an audit record (ATR) when the file changes'),
+    el('p', { class: 'hint' }, 'The Records tab, and every later action, uses the file as repaired with these options.')),
+    el('div', { class: 'actions' }, go), note, result);
+  const draw = () => {
+    result.textContent = '';
+    go.textContent = entry.res ? 'Repair again' : 'Repair';
+    if (entry.res) result.append(repairResult(entry));
+    stale();
+  };
+  draw();
+  return w;
+}
+
+const EXIT = ['No problems found', 'Repaired', 'Cannot be repaired'];
+
+function repairResult(entry) {
+  const { file, res, id } = entry;
+  const s = res.report.summary || {};
+  const w = el('div');
+  w.append(el('h3', { tabindex: '-1' }, 'Result'), el('div', {}, el('span', { class: `badge b${res.exit}` }, EXIT[res.exit]), `${res.report.format || ''} · ${res.seconds.toFixed(2)} s`));
+  if (res.fatal) return (w.append(el('div', { class: 'notice' }, res.fatal)), w);
   const stat = (label, v) => el('div', {}, el('b', {}, String(v ?? 0)), el('span', {}, label));
-  d.append(el('div', { class: 'summary' }, stat('records read', s.records_read), stat('written', s.records_written),
+  w.append(el('div', { class: 'summary' }, stat('records read', s.records_read), stat('written', s.records_written),
     stat('repaired', s.records_repaired), stat('dropped', s.records_dropped), stat('added', s.records_synthesised),
     stat('errors', s.errors), stat('warnings', s.warnings)));
-  if (res.pieces > 1) d.append(el('div', { class: 'notice' }, `This file held ${res.pieces} files joined end to end. They are split into ${res.pieces} separate files.`));
-
+  if (res.pieces > 1) w.append(el('div', { class: 'notice' }, `This file held ${res.pieces} files joined end to end. They are split into ${res.pieces} separate files.`));
   const actions = el('div', { class: 'actions' });
   for (let p = 0; p < res.pieces; p++) {
     actions.append(el('button', { class: 'primary', type: 'button', onclick: async () => {
@@ -198,23 +418,18 @@ function select(id, tab = 'Issues') {
       if (!confirm('Undo every edit and go back to the repaired file?')) return;
       entry.bad = null;
       Object.assign(res, await ask({ type: 'revert', id }));
-      select(id, 'Records');
+      select(id, 'Records', false);
     } }, 'Revert all edits'));
   }
-  d.append(actions);
-  if (res.edited) d.append(el('div', { class: 'notice edited' }, 'This file has edits. The counts above are for the edited file; the report lists the original findings, then every edit.'));
-
-  const tabs = el('div', { role: 'tablist' });
-  const body = el('div');
-  const views = { Issues: () => issuesView(res, (p, i, field) => { entry.q = { kind: '', text: '' }; entry.pos = { piece: p, from: Math.floor(i / 50) * 50 }; entry.focus = { piece: p, index: i, field }; open('Records'); }), Records: () => recordsView(id, entry), Report: () => reportView(id, res), 'Original file': () => originalView(file) };
-  const open = (name) => {
-    [...tabs.children].forEach((t) => t.setAttribute('aria-selected', String(t.textContent === name)));
-    body.textContent = '';
-    body.append(views[name]());
-  };
-  for (const name of Object.keys(views)) tabs.append(el('button', { role: 'tab', type: 'button', onclick: () => open(name) }, name));
-  d.append(tabs, body);
-  open(tab);
+  w.append(actions);
+  if (res.edited) w.append(el('div', { class: 'notice edited' }, 'This file has edits. The counts above are for the edited file; the report lists the original findings, then every edit.'));
+  const sub = tabset('Repair result', ['Issues', 'Report'], 'Issues', `r${id}`, (name, panel) => {
+    if (name === 'Issues') panel.append(issuesView(res, (p, i, field) => { entry.q = { kind: '', text: '' }; entry.pos = { piece: p, from: Math.floor(i / 50) * 50 }; entry.focus = { piece: p, index: i, field }; entry.show('Records'); }));
+    else panel.append(reportView(id, res));
+  });
+  w.append(sub.list, sub.panel);
+  sub.start();
+  return w;
 }
 
 function issuesView(res, goto) {
@@ -289,7 +504,7 @@ async function applyNow(entry, id, piece, line, onError) {
     Object.assign(entry.res, await ask({ type: 'apply', id, piece, edits: line, opts: entry.opts }));
     entry.scroll = window.scrollY;
     entry.bad = null; // positions may have moved
-    select(id, 'Records');
+    select(id, 'Records', false);
   } catch (err) {
     onError(String(err.message).split('\n').map((l) => {
       const [i, f, m] = l.split('\t');
@@ -540,7 +755,7 @@ function openEditor(cell, r, f, ctx) {
 }
 
 window.addEventListener('beforeunload', (e) => {
-  if ([...repaired.values()].some((x) => x.res.edited)) { e.preventDefault(); e.returnValue = ''; }
+  if ([...files.values()].some((x) => x.res?.edited)) { e.preventDefault(); e.returnValue = ''; }
 });
 
 function originalView(file) {

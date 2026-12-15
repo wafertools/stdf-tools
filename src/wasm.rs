@@ -333,3 +333,50 @@ pub fn repair(name: &str, data: &[u8], format: &str, to: &str, synthesise: bool,
     }
     Repaired { out, datas: vec![bytes], src: vec![0; n], marks, before: None, found: None, types: None, format, ext }
 }
+
+/// A read-only summary of one file, as JSON for the page to draw and as text to download.
+#[wasm_bindgen]
+pub struct Inspected {
+    json: String,
+    text: String,
+}
+
+#[wasm_bindgen]
+impl Inspected {
+    pub fn json(&self) -> String {
+        self.json.clone()
+    }
+    pub fn text(&self) -> String {
+        self.text.clone()
+    }
+}
+
+/// The same summary as `stdf-tools inspect`. `format` is "stdf", "atdf", or anything else to decide from the content.
+#[wasm_bindgen]
+pub fn inspect(name: &str, data: &[u8], format: &str) -> Inspected {
+    console_error_panic_hook::set_once();
+    let compression = if data.starts_with(&[0x1f, 0x8b]) {
+        Some("gzip")
+    } else if data.starts_with(b"BZh") {
+        Some("bzip2")
+    } else {
+        None
+    };
+    let s = match decompress(data.to_vec()) {
+        Ok(bytes) => crate::summary::summarise_bytes(name, &bytes, fmt(format), compression),
+        Err(e) => crate::summary::Summary {
+            name: name.to_string(),
+            format: fmt(format).unwrap_or_else(|| crate::detect_format(data)),
+            size: data.len() as u64,
+            compression,
+            order: None,
+            files: Vec::new(),
+            errors: 1,
+            warnings: 0,
+            top_defects: Vec::new(),
+            exit_code: 2,
+            fatal: Some(format!("cannot decompress: {e}")),
+        },
+    };
+    Inspected { json: s.to_json(), text: s.to_text() }
+}

@@ -1,8 +1,10 @@
 // Runs the repair off the page's thread. The WebAssembly module and every result stay here; the page asks for pieces.
-import init, { repair } from './pkg/stdf_tools.js';
+import init, { repair, inspect } from './pkg/stdf_tools.js';
 
 const ready = init();
 const results = new Map();
+// The bytes of each loaded file, kept here so a tab can act on a file without the page sending it again.
+const loaded = new Map();
 
 function summary(id, r, extra = {}) {
   const sizes = Array.from({ length: r.piece_count() }, (_, i) => r.piece_size(i));
@@ -16,11 +18,21 @@ self.onmessage = async (e) => {
   const m = e.data;
   try {
     await ready;
-    if (m.type === 'repair') {
+    if (m.type === 'load') {
+      const bytes = new Uint8Array(m.buf);
+      loaded.set(m.id, { name: m.name, bytes });
       const t0 = performance.now();
-      const r = repair(m.name, new Uint8Array(m.buf), m.opts.format, m.opts.to, m.opts.synthesise, m.opts.dropUnknown, m.opts.dropUnclosed, m.opts.addAtr, Math.floor(Date.now() / 1000));
+      const s = inspect(m.name, bytes, 'auto');
+      const out = { type: 'loaded', id: m.id, req: m.req, info: JSON.parse(s.json()), text: s.text(), seconds: (performance.now() - t0) / 1000 };
+      s.free();
+      self.postMessage(out);
+    } else if (m.type === 'repair') {
+      const t0 = performance.now();
+      const src = loaded.get(m.id);
+      results.get(m.id)?.free();
+      const r = repair(src.name, src.bytes, m.opts.format, m.opts.to, m.opts.synthesise, m.opts.dropUnknown, m.opts.dropUnclosed, m.opts.addAtr, Math.floor(Date.now() / 1000));
       results.set(m.id, r);
-      self.postMessage(summary(m.id, r, { seconds: (performance.now() - t0) / 1000 }));
+      self.postMessage({ ...summary(m.id, r, { seconds: (performance.now() - t0) / 1000 }), req: m.req });
     } else if (m.type === 'records') {
       const r = results.get(m.id);
       self.postMessage({ type: 'records', id: m.id, req: m.req, data: JSON.parse(r.records_json(m.piece, m.from, m.count, !!m.edit)) });
@@ -50,6 +62,7 @@ self.onmessage = async (e) => {
     } else if (m.type === 'free') {
       results.get(m.id)?.free();
       results.delete(m.id);
+      loaded.delete(m.id);
     }
   } catch (err) {
     self.postMessage({ type: 'error', id: m.id, req: m.req, message: String((err && err.message) || err) });
