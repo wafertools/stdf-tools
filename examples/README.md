@@ -326,7 +326,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 Command: `stdf-tools input/bad_MODE_COD.stdf`  
 Exit code: 1  
-Result: `repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 1 warning`
+Result: `not fully repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 1 warning; 1 could not be repaired`
 
 ```
 severity  position   record field      spec                   problem -> action
@@ -341,7 +341,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 -MIR:LOT1|CHIP|prog|node|TST|22:13:20 14-NOV-2023|22:15:00 14-NOV-2023||P|1
 +MIR:LOT1|CHIP|prog|node|TST|22:13:20 14-NOV-2023|22:15:00 14-NOV-2023||X|1
 -input/valid.stdf: clean - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 0 warning
-+output/bad_MODE_COD.fixed.stdf: repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 1 warning
++output/bad_MODE_COD.fixed.stdf: not fully repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 1 warning; 1 could not be repaired
 ```
 
 [repaired file](output/bad_MODE_COD.fixed.stdf) · [as ATDF text](output/bad_MODE_COD.fixed.stdf.as.atdf.txt) · [report](output/bad_MODE_COD.report.txt)
@@ -354,7 +354,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 Command: `stdf-tools input/bad_FAR_cpu.stdf`  
 Exit code: 1  
-Result: `repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 1 warning`
+Result: `not fully repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 1 warning; 1 could not be repaired`
 
 ```
 severity  position   record field      spec                   problem -> action
@@ -367,7 +367,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 --- valid file
 +++ repaired file
 -input/valid.stdf: clean - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 0 warning
-+output/bad_FAR_cpu.fixed.stdf: repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 1 warning
++output/bad_FAR_cpu.fixed.stdf: not fully repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 1 warning; 1 could not be repaired
 ```
 
 [repaired file](output/bad_FAR_cpu.fixed.stdf) · [as ATDF text](output/bad_FAR_cpu.fixed.stdf.as.atdf.txt) · [report](output/bad_FAR_cpu.report.txt)
@@ -380,7 +380,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 Command: `stdf-tools input/bad_FAR_ver.stdf`  
 Exit code: 1  
-Result: `repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 1 error, 0 warning`
+Result: `not fully repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 1 error, 0 warning; 1 could not be repaired`
 
 ```
 severity  position   record field      spec                   problem -> action
@@ -393,7 +393,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 --- valid file
 +++ repaired file
 -input/valid.stdf: clean - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 0 warning
-+output/bad_FAR_ver.fixed.stdf: repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 1 error, 0 warning
++output/bad_FAR_ver.fixed.stdf: not fully repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 1 error, 0 warning; 1 could not be repaired
 ```
 
 [repaired file](output/bad_FAR_ver.fixed.stdf) · [as ATDF text](output/bad_FAR_ver.fixed.stdf.as.atdf.txt) · [report](output/bad_FAR_ver.report.txt)
@@ -494,7 +494,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 
 Command: `stdf-tools input/bad_bin.stdf`  
 Exit code: 1  
-Result: `repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 1 error, 0 warning`
+Result: `not fully repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 1 error, 0 warning; 1 could not be repaired`
 
 ```
 severity  position   record field      spec                   problem -> action
@@ -509,7 +509,7 @@ The repaired file compared with the valid file (both shown as ATDF text):
 -PRR:1|1||1|P|1|1|3|4|||10
 +PRR:1|1||1|P|40000|1|3|4|||10
 -input/valid.stdf: clean - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 0 error, 0 warning
-+output/bad_bin.fixed.stdf: repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 1 error, 0 warning
++output/bad_bin.fixed.stdf: not fully repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 1 error, 0 warning; 1 could not be repaired
 ```
 
 [repaired file](output/bad_bin.fixed.stdf) · [as ATDF text](output/bad_bin.fixed.stdf.as.atdf.txt) · [report](output/bad_bin.report.txt)

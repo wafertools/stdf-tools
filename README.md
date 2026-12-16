@@ -55,7 +55,8 @@ STDF (V4 and V4-2007, both byte orders):
 - Optional fields: a trailing optional field may be left out. An optional field that sits before a field that is
   present gets the spec's own missing value.
 - File structure: one FAR first, one MIR, one MRR last, at least one PCR, an ATR after the FAR when the file is
-  changed, PIR/PRR and WIR/WRR pairs for each head and site.
+  changed, PIR/PRR and WIR/WRR pairs for each head and site. The ATR's command line names what was added, removed, set
+  or edited (records and fields, not values), for example `stdf-tools 0.2.0: added MRR`.
 
 ATDF (version 2): record and field order, separator (from the sixth character), CR/LF line ends, continuation lines,
 times, numbers, hexadecimal fields, pass/fail and alarm letters, units prefixes in unscaled files, GDR typed values.
@@ -259,8 +260,11 @@ npm run dev      # run it
 npm run build    # installers for this system, in src-tauri/target/release/bundle/
 ```
 
-Building needs Rust, Node and the [Tauri system libraries](https://tauri.app/start/prerequisites/). The "Desktop
-app" workflow builds the installers for Linux, Windows and macOS when run by hand.
+Building needs Rust, Node and the [Tauri system libraries](https://tauri.app/start/prerequisites/).
+
+Installers for Windows, macOS and Linux are on the [releases page](https://github.com/wafertools/stdf-tools/releases).
+The "Release desktop app" workflow builds and publishes them when a version tag such as `v0.2.0` is pushed; run by
+hand, it only builds them.
 
 ### Installing past security warnings
 

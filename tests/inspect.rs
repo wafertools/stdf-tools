@@ -108,3 +108,24 @@ fn a_value_that_cannot_be_repaired_is_said() {
     let fixed = run(&["repair", concat!(env!("CARGO_MANIFEST_DIR"), "/examples/input/drop_MRR.stdf"), "--dry-run", "-q"]);
     assert!(fixed.contains(": repaired - "), "{fixed}");
 }
+
+#[test]
+fn the_audit_record_says_what_was_changed() {
+    let line = |name: &str| {
+        let data = std::fs::read(format!("{}/examples/input/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let opts = stdf_tools::check::Options { audit_time: Some(1), ..Default::default() };
+        let out = stdf_tools::repair_bytes(name, &data, None, &opts);
+        let atdf = stdf_tools::repair_bytes(name, &data, None, &stdf_tools::check::Options { to: Some(stdf_tools::Format::Atdf), ..opts });
+        let text = String::from_utf8_lossy(&atdf.pieces[0]).into_owned();
+        assert_eq!(out.report.exit_code(), 1);
+        text.lines().find(|l| l.starts_with("ATR:")).expect("an ATR").to_string()
+    };
+    let mrr = line("drop_MRR.stdf");
+    assert!(mrr.ends_with(": added MRR"), "{mrr}");
+    let cut = line("trunc_in_PRR.stdf");
+    assert!(cut.contains("added ") && cut.contains("; shortened PTR"), "{cut}");
+    assert!(cut.len() < 280, "{cut}");
+    // A change to a value alone is recorded too.
+    let short = line("short_PIR.stdf");
+    assert!(short.ends_with(": placeholder in PIR.SITE_NUM"), "{short}");
+}

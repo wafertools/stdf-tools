@@ -96,11 +96,18 @@ impl Outcome {
 /// Repair the records of one input, splitting it first if several files are joined end to end.
 fn finish(recs: Vec<record::Rec>, data: &[u8], order: record::Order, same: Format, opts: &Options, report: &mut Report) -> (Vec<Vec<u8>>, Vec<Vec<record::Rec>>) {
     report.records_read = recs.iter().map(|r| r.count()).sum();
+    // What reading the input already put right. It goes into the audit record of the file it was found in.
+    let read = report.issues.len();
     let groups = check::split_streams(recs, report);
+    let starts: Vec<u64> = groups.iter().map(|g| g.first().map(|r| r.at).unwrap_or(0)).collect();
     let mut pieces = Vec::new();
     let mut kept = Vec::new();
-    for g in groups {
-        let recs = check::repair(g, data, order, opts, report);
+    for (i, g) in groups.into_iter().enumerate() {
+        let from = if i == 0 { 0 } else { starts[i] };
+        let until = starts.get(i + 1).copied().unwrap_or(u64::MAX);
+        let mut opts = opts.clone();
+        opts.earlier.extend(report.issues[..read].iter().filter(|x| x.action.changes_file() && (from..until).contains(&x.at.unwrap_or(0))).map(|x| (x.action, x.rec.clone(), x.field.clone())));
+        let recs = check::repair(g, data, order, &opts, report);
         report.records_repaired += recs.iter().filter(|r| r.repaired).count() as u64;
         report.records_written += recs.iter().map(|r| r.count()).sum::<u64>();
         pieces.push(match opts.to.unwrap_or(same) {

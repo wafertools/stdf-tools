@@ -199,7 +199,7 @@ impl Repaired {
         let patched = edit::patch_carry(source, self.format, self.out.order, &list, &carry).map_err(|errs| {
             errs.iter().map(|e| format!("{}\t{}\t{}", e.index, e.field, e.message)).collect::<Vec<_>>().join("\n")
         })?;
-        let opts = Options { synthesise, drop_unknown, drop_unclosed_parts, add_summaries, audit_time: if add_atr { Some(now) } else { None }, to: None, ..Options::default() };
+        let opts = Options { synthesise, drop_unknown, drop_unclosed_parts, add_summaries, audit_time: if add_atr { Some(now) } else { None }, to: None, earlier: patched.notes.iter().map(|n| (n.action, n.record.to_string(), n.field.clone())).collect(), ..Options::default() };
         let mut fresh = repair_bytes(&self.out.report.file, &patched.bytes, Some(self.format), &opts);
         if let Some(f) = &fresh.report.fatal {
             return Err(format!("0\t\tthe edited file cannot be read: {f}"));

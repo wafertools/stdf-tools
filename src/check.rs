@@ -200,6 +200,7 @@ fn fix_dn(rec: &mut Rec, field: &str, rep: &mut Report) {
     }
 }
 
+#[derive(Clone)]
 pub struct Options {
     /// Create records the spec requires but the file lacks (FAR, MIR, PCR, MRR, PIR/PRR and WIR/WRR partners).
     pub synthesise: bool,
@@ -210,6 +211,8 @@ pub struct Options {
     /// Write an Audit Trail Record when anything was changed. The value is MOD_TIM.
     pub audit_time: Option<u32>,
     pub tool_name: String,
+    /// Changes made before this run (edits), to be named in the audit record with the run's own.
+    pub earlier: Vec<(Action, String, Option<String>)>,
     /// Output format; `None` keeps the input's format.
     pub to: Option<crate::Format>,
     /// Leave clean, well-paired parts in the input instead of holding their records. On unless a test turns it off.
@@ -221,7 +224,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { synthesise: true, drop_unknown: false, drop_unclosed_parts: false, audit_time: None, tool_name: format!("stdf-tools {}", env!("CARGO_PKG_VERSION")), to: None, fold_runs: true, add_summaries: false }
+        Options { synthesise: true, drop_unknown: false, drop_unclosed_parts: false, audit_time: None, tool_name: format!("stdf-tools {}", env!("CARGO_PKG_VERSION")), to: None, fold_runs: true, add_summaries: false, earlier: Vec::new() }
     }
 }
 
@@ -675,13 +678,13 @@ pub fn repair(recs: Vec<Rec>, data: &[u8], order: Order, opts: &Options, rep: &m
         crate::usual::add_missing(&mut recs, data, order, rep);
     }
     // Audit trail: the spec's own record for "any operation that alters the contents of the file" (V4 p.17).
-    let changed = rep.issues[first_issue..].iter().any(|i| i.action.changes_file());
-    if changed {
+    let mut changes = opts.earlier.clone();
+    changes.extend(rep.issues[first_issue..].iter().filter(|i| i.action.changes_file()).map(|i| (i.action, i.rec.clone(), i.field.clone())));
+    if !changes.is_empty() {
         if let Some(t) = opts.audit_time {
-            let n = rep.issues[first_issue..].iter().filter(|i| i.action.changes_file()).count();
             let mut a = new_rec("ATR");
             a.set("MOD_TIM", Val::U(t as u64));
-            a.set("CMD_LINE", Val::C(format!("{}: {} change(s); see the repair report", opts.tool_name, n).into_bytes()));
+            a.set("CMD_LINE", Val::C(audit_line(&opts.tool_name, &changes).into_bytes()));
             a.synthesised = true;
             // The filter writes its ATR immediately after the FAR.
             recs.insert(1, a);
@@ -690,6 +693,49 @@ pub fn repair(recs: Vec<Rec>, data: &[u8], order: Order, opts: &Options, rep: &m
         }
     }
     recs
+}
+
+/// The command line of the audit record: what was done, to which records and fields, within the 255 bytes a C*n holds.
+/// Values are not given.
+fn audit_line(tool: &str, changes: &[(Action, String, Option<String>)]) -> String {
+    const VERBS: [(&str, &[Action]); 8] = [
+        ("added", &[Action::Synthesised]),
+        ("removed", &[Action::Dropped]),
+        ("shortened", &[Action::Truncated]),
+        ("set", &[Action::Defaulted, Action::Derived, Action::Corrected]),
+        ("placeholder in", &[Action::Placeholder]),
+        ("moved", &[Action::Moved]),
+        ("edited", &[Action::Edited]),
+        ("deleted", &[Action::Deleted]),
+    ];
+    let mut items: Vec<(&str, String, usize)> = Vec::new();
+    for (verb, actions) in VERBS {
+        for (_, rec, field) in changes.iter().filter(|c| actions.contains(&c.0)) {
+            let what = match field {
+                _ if rec == "-" => "stray data".to_string(),
+                Some(f) => format!("{rec}.{f}"),
+                None => rec.clone(),
+            };
+            match items.iter_mut().find(|i| i.0 == verb && i.1 == what) {
+                Some(i) => i.2 += 1,
+                None => items.push((verb, what, 1)),
+            }
+        }
+    }
+    let mut line = format!("{tool}:");
+    let mut last = "";
+    for (at, (verb, what, n)) in items.iter().enumerate() {
+        let lead = if *verb == last { ", ".to_string() } else { format!("{} {verb} ", if last.is_empty() { "" } else { ";" }) };
+        let next = format!("{lead}{what}{}", if *n > 1 { format!(" x{n}") } else { String::new() });
+        // Room is kept for saying how many are left out.
+        if line.len() + next.len() > 235 {
+            line.push_str(&format!("; and {} more", items.len() - at));
+            break;
+        }
+        line.push_str(&next);
+        last = verb;
+    }
+    line
 }
 
 /// WRR and PCR part counts against the PRRs that are in the file (STDF V4 p.22, p.36). A count that is higher by exactly

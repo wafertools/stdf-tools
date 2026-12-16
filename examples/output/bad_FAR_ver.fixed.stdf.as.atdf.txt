@@ -12,4 +12,4 @@ PCR:1||2|0|0|2
 HBR:||1|2|P
 SBR:||1|2|P
 MRR:22:18:20 14-NOV-2023
-output/bad_FAR_ver.fixed.stdf: repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 1 error, 0 warning
+output/bad_FAR_ver.fixed.stdf: not fully repaired - 14 records read, 0 repaired, 0 dropped, 0 synthesised; 1 error, 0 warning; 1 could not be repaired
