@@ -42,7 +42,7 @@ jobs:
         run: rm -f web/pkg/.gitignore web/pkg/package.json web/pkg/README.md
       - name: Stamp the files with this version
         run: python3 scripts/stamp.py web "${GITHUB_SHA::12}"
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
           path: web
