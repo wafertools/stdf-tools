@@ -51,7 +51,7 @@ pub fn load(name: &str, data: &[u8], format: Option<Format>) -> Result<Vec<Sourc
 }
 
 fn text(r: &Rec, f: &str) -> String {
-    r.c(f).map(|b| String::from_utf8_lossy(b).trim().to_string()).unwrap_or_default()
+    r.c(f).map(|b| crate::record::latin1(b).trim().to_string()).unwrap_or_default()
 }
 
 fn new_rec(name: &str) -> Rec {
@@ -365,12 +365,23 @@ fn finish_time(parts: &[&Parts], body: &[&Rec], order: Order) -> u64 {
     mrr.into_iter().chain(wrr).max().unwrap_or(0)
 }
 
-fn write_out(recs: Vec<Rec>, order: Order, to: Format) -> Vec<u8> {
+fn write_out(recs: Vec<Rec>, order: Order, to: Format, notes: &mut Vec<String>) -> Vec<u8> {
     match to {
-        Format::Stdf => crate::stdf::write(&recs, order, &[]),
+        Format::Stdf => {
+            let mut rep = crate::report::Report::new("", "STDF");
+            let out = crate::stdf::write(&recs, order, &[], &mut rep);
+            if rep.records_dropped > 0 {
+                notes.push(format!("{} record(s) too long for STDF (more than {} bytes) were left out", rep.records_dropped, crate::stdf::MAX_BODY));
+            }
+            out
+        }
         Format::Atdf => {
             let mut rep = crate::report::Report::new("", "ATDF");
-            crate::atdf::write(&recs, order, &[], &mut rep)
+            let out = crate::atdf::write(&recs, order, &[], &mut rep);
+            if rep.records_dropped > 0 {
+                notes.push(format!("{} record(s) of a type ATDF cannot hold were left out", rep.records_dropped));
+            }
+            out
         }
     }
 }
@@ -419,7 +430,7 @@ pub fn split(src: &Source, by: By, to: Option<Format>, now: Option<u32>) -> Resu
         let mut mrr = p.mrr.cloned().unwrap_or_else(|| new_rec("MRR"));
         mrr.set("FINISH_T", Val::U(finish_time(&[&p], &body, src.order)));
         recs.push(mrr);
-        outs.push(Output { name, parts: prr.len() as u64, wafers: count_kind(&body, "WIR"), bytes: write_out(recs, src.order, to), notes });
+        outs.push(Output { name, parts: prr.len() as u64, wafers: count_kind(&body, "WIR"), bytes: write_out(recs, src.order, to, &mut notes), notes });
     }
     if src.repaired {
         for o in &mut outs {
@@ -533,7 +544,16 @@ pub fn merge(srcs: &[&Source], to: Option<Format>, now: Option<u32>, name: Optio
     let mut notes = Vec::new();
     let mut recs: Vec<Rec> = Vec::new();
     // Initial records: the first file's, with every file's ATRs after the FAR and then ours.
-    let atrs: Vec<&Rec> = parts.iter().flat_map(|p| p.head.iter().copied().filter(|r| r.is("ATR"))).collect();
+    // Records of a file in the other byte order are decoded, so that none is copied in its own order.
+    let mut unknown = 0;
+    let mut conv = |r: &Rec, s: &Source| -> Option<Rec> {
+        let out = r.in_order(s.order, order);
+        if out.is_none() {
+            unknown += 1;
+        }
+        out
+    };
+    let atrs: Vec<Rec> = parts.iter().zip(srcs).flat_map(|(p, s)| p.head.iter().copied().filter(|r| r.is("ATR")).map(move |r| (r, s))).filter_map(|(r, s)| conv(r, s)).collect();
     for r in &parts[0].head {
         if r.is("ATR") {
             continue;
@@ -542,7 +562,7 @@ pub fn merge(srcs: &[&Source], to: Option<Format>, now: Option<u32>, name: Optio
         if r.is("FAR") {
             r.set("CPU_TYPE", Val::U(if order == Order::Be { 1 } else { 2 }));
             recs.push(r);
-            recs.extend(atrs.iter().map(|a| (*a).clone()));
+            recs.extend(atrs.iter().cloned());
             recs.extend(audit(now, format!("stdf-tools merge: {}", srcs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "))));
             continue;
         }
@@ -555,11 +575,15 @@ pub fn merge(srcs: &[&Source], to: Option<Format>, now: Option<u32>, name: Optio
         recs.push(r);
     }
     // Records before the first wafer in later files that are not identity records travel with their wafers.
-    for (i, p) in parts.iter().enumerate() {
+    for (i, (p, s)) in parts.iter().zip(srcs).enumerate() {
         if i > 0 {
-            recs.extend(p.head.iter().filter(|r| !is_identity(r)).map(|r| (*r).clone()));
+            for r in p.head.iter().filter(|r| !is_identity(r)) {
+                recs.extend(conv(r, s));
+            }
         }
-        recs.extend(p.body.iter().map(|r| (*r).clone()));
+        for r in &p.body {
+            recs.extend(conv(r, s));
+        }
     }
     let body: Vec<&Rec> = parts.iter().flat_map(|p| p.body.iter().copied()).collect();
     // Parts from files with another byte order are read through each source's own order.
@@ -570,7 +594,8 @@ pub fn merge(srcs: &[&Source], to: Option<Format>, now: Option<u32>, name: Optio
     let all: Vec<&Parts> = parts.iter().collect();
     recs.extend(summaries(&prr, &all, parts.len() == 1, &mut notes));
     let mut mrr = parts[0].mrr.cloned().unwrap_or_else(|| new_rec("MRR"));
-    mrr.set("FINISH_T", Val::U(finish_time(&all, &body, order)));
+    let finish = parts.iter().zip(srcs).map(|(p, s)| finish_time(&[p], &p.body, s.order)).max().unwrap_or(0);
+    mrr.set("FINISH_T", Val::U(finish));
     recs.push(mrr);
     for s in srcs {
         if s.repaired {
@@ -580,5 +605,8 @@ pub fn merge(srcs: &[&Source], to: Option<Format>, now: Option<u32>, name: Optio
     if srcs.iter().any(|s| s.order != order) {
         notes.push("files with another byte order were converted to the first file's".into());
     }
-    Ok(Output { name: name.unwrap_or(check.name), parts: prr.len() as u64, wafers: count_kind(&body, "WIR"), bytes: write_out(recs, order, to), notes })
+    if unknown > 0 {
+        notes.push(format!("{unknown} record(s) of an undefined type were left out: their bytes cannot be converted to the first file's byte order"));
+    }
+    Ok(Output { name: name.unwrap_or(check.name), parts: prr.len() as u64, wafers: count_kind(&body, "WIR"), bytes: write_out(recs, order, to, &mut notes), notes })
 }

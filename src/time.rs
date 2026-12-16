@@ -33,7 +33,16 @@ pub fn parse(s: &str) -> Option<u64> {
         Some(x) => x.parse::<i64>().ok()?,
         None => 0,
     };
-    if dp.next().is_some() || tp.next().is_some() || !(1970..=2106).contains(&y) || !(1..=12).contains(&mo) || !(0..24).contains(&h) || !(0..60).contains(&mi) || !(0..60).contains(&se) {
+    if dp.next().is_some() || tp.next().is_some() {
+        return None;
+    }
+    seconds(y, mo, day, h, mi, se)
+}
+
+/// Seconds since 1 January 1970 for a date and time, if the date exists and the time fits an STDF U4. The one rule
+/// for every date this crate reads, ATDF's included.
+pub(crate) fn seconds(y: i64, mo: i64, day: i64, h: i64, mi: i64, se: i64) -> Option<u64> {
+    if !(1970..=2106).contains(&y) || !(1..=12).contains(&mo) || !(0..24).contains(&h) || !(0..60).contains(&mi) || !(0..60).contains(&se) {
         return None;
     }
     // The day must exist in that month.

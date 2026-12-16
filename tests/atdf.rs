@@ -251,3 +251,73 @@ fn legal_rewrites_are_reported_not_hidden() {
     assert_eq!(out.report.exit_code(), 0);
     assert!(out.report.issues.iter().any(|i| i.action == stdf_tools::report::Action::Normalised), "{:?}", out.report.issues);
 }
+
+fn line<'a>(text: &'a str, start: &str) -> &'a str {
+    text.lines().find(|l| l.starts_with(start)).unwrap_or_else(|| panic!("no {start} line in\n{text}"))
+}
+
+/// A list entry that cannot be read is reported and keeps its place: the results after it stay on their own pins.
+#[test]
+fn an_unreadable_list_entry_keeps_its_place() {
+    let data = VALID.replace("PTR:1001|1|1|1.5|P||leak|||nA|0|5\n", "PTR:1001|1|1|1.5|P||leak|||nA|0|5\nMPR:1002|1|1|0,0,0|1.5,x,2.5|P|||||V|0|3||||1,2,3\n");
+    let out = run(data.as_bytes(), None);
+    assert_eq!(out.report.exit_code(), 1);
+    let said = out.report.issues.iter().any(|i| i.field.as_deref() == Some("Result List") && i.problem.contains("\"x\" (entry 2)") && i.action == stdf_tools::report::Action::Placeholder);
+    assert!(said, "{:?}", out.report.issues);
+    let text = String::from_utf8(out.pieces[0].clone()).unwrap();
+    let mpr: Vec<&str> = line(&text, "MPR:").split('|').collect();
+    assert_eq!((mpr[4], mpr[16]), ("1.5,NaN,2.5", "1,2,3"), "{mpr:?}");
+}
+
+/// ATDF cannot hold its field separator or a line break inside a field. Text from another source that has one is
+/// written with a space instead, and the report says so: the fields after it keep their places.
+#[test]
+fn text_holding_the_separator_is_written_safely() {
+    let other = VALID.replace('|', "^").replace("^leak^", "^le|ak^");
+    let stdf = run(other.as_bytes(), Some(Format::Stdf)).pieces[0].clone();
+    let back = repair_bytes("t.stdf", &stdf, Some(Format::Stdf), &Options { to: Some(Format::Atdf), audit_time: None, ..Options::default() });
+    let said = back.report.issues.iter().any(|i| i.problem.contains("\"le|ak\"") && i.action == stdf_tools::report::Action::Corrected);
+    assert!(said, "{:?}", back.report.issues);
+    let text = String::from_utf8(back.pieces[0].clone()).unwrap();
+    assert_eq!(line(&text, "PTR:1001|1|1|1.5"), "PTR:1001|1|1|1.5|P||le ak|||nA|0|5");
+    let again = run(text.as_bytes(), None);
+    assert!(again.report.issues.iter().all(|i| !i.action.changes_file()), "{:?}", again.report.issues);
+}
+
+/// An RDR with no bins listed says every bin was retested: valid, and not a missing field.
+#[test]
+fn an_rdr_with_no_bins_is_valid() {
+    let data = VALID.replace("SDR:", "RDR:\nSDR:");
+    let out = run(data.as_bytes(), None);
+    assert!(out.report.issues.iter().all(|i| !i.action.changes_file()), "{:?}", out.report.issues);
+    assert_eq!(out.report.exit_code(), 0);
+}
+
+/// A date that does not exist is not a date.
+#[test]
+fn a_day_the_month_does_not_have_is_refused() {
+    let data = VALID.replace("8:00:00 1-JAN-2020", "8:00:00 31-FEB-2020");
+    let out = run(data.as_bytes(), None);
+    assert!(out.report.issues.iter().any(|i| i.problem.contains("31-FEB-2020")), "{:?}", out.report.issues);
+    assert_eq!(stdf_tools::time::parse("8:00:00 31-FEB-2020"), None);
+    assert_eq!(stdf_tools::time::parse("8:00:00 29-FEB-2020"), stdf_tools::time::parse("2020-02-29 08:00:00"));
+}
+
+/// Converting to STDF never cuts a value silently: long text is reported, and a record too long for STDF is left out
+/// and reported rather than written cut short.
+#[test]
+fn what_does_not_fit_stdf_is_reported() {
+    let long = "x".repeat(300);
+    let data = VALID.replace("|leak|", &format!("|{long}|"));
+    let out = run(data.as_bytes(), Some(Format::Stdf));
+    assert!(out.report.issues.iter().any(|i| i.field.as_deref() == Some("TEST_TXT") && i.action == stdf_tools::report::Action::Truncated), "{:?}", out.report.issues);
+
+    let results = vec!["1.5"; 17_000].join(",");
+    let data = VALID.replace("PTR:1001|1|1|1.5|P||leak|||nA|0|5\n", &format!("PTR:1001|1|1|1.5|P||leak|||nA|0|5\nMPR:1002|1|1||{results}|P\n"));
+    let out = run(data.as_bytes(), Some(Format::Stdf));
+    let said = out.report.issues.iter().any(|i| i.rec == "MPR" && i.problem.contains("at most 65535") && i.action == stdf_tools::report::Action::Dropped);
+    assert!(said, "{:?}", out.report.issues.iter().map(|i| &i.problem).collect::<Vec<_>>());
+    assert_eq!(out.report.records_dropped, 1);
+    let back = repair_bytes("t.stdf", &out.pieces[0], Some(Format::Stdf), &Options { audit_time: None, ..Options::default() });
+    assert!(back.report.issues.iter().all(|i| !i.action.changes_file()), "{:?}", back.report.issues);
+}

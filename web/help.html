@@ -83,7 +83,7 @@ last records, part and wafer pairs, and the part counts.</p>
 bin), a placeholder is written and the report says <b>placeholder</b>. Do not read a placeholder as a real value.</p>
 <h3>Options</h3>
 <ul>
-  <li><b>Add records the file is missing:</b> adds those the specification requires.</li>
+  <li><b>Add records the file is missing:</b> adds those the specification requires. A missing FAR is always added, because the file cannot be read without one.</li>
   <li><b>Remove parts that never finished:</b> drops them, instead of closing them with a placeholder.</li>
   <li><b>Remove records with unknown types:</b> drops them, instead of keeping them as they are.</li>
   <li><b>Add summary records the file does not have:</b> HBR, SBR and TSR, counted from the parts and results.</li>

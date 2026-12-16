@@ -20,7 +20,8 @@ usage: stdf-tools [repair] INPUT... [-o OUTPUT|DIR] [options]
       --format FMT      stdf | atdf | auto (default auto: decided from content)
       --dry-run         report only; write no repaired file
       --no-atr          do not add an Audit Trail Record when something was changed
-      --no-synthesise   do not create missing FAR/MIR/PCR/MRR or PIR/PRR, WIR/WRR partners
+      --no-synthesise   do not create missing MIR/PCR/MRR or PIR/PRR, WIR/WRR partners (a missing FAR is
+                        always added: the file cannot be read without it)
       --drop-unclosed-parts  drop a part that has no PRR instead of closing it with a placeholder PRR
       --drop-unknown    drop records of a type the spec does not define
       --add-summaries   add HBR, SBR and TSR records, counted from the parts and results, when the file has none
@@ -111,14 +112,53 @@ fn parse_args(argv: Vec<String>) -> Result<Args, String> {
     Ok(a)
 }
 
-fn out_path(a: &Args, many: bool, input: &Source) -> Option<PathBuf> {
+fn out_path(a: &Args, many: bool, name: &str) -> Option<PathBuf> {
     let o = a.output.as_ref()?;
     if many || o.is_dir() {
-        // A compressed input is written decompressed, so drop the codec suffix.
-        Some(o.join(plain_name(&input.name)))
+        Some(o.join(name))
     } else {
         Some(o.clone())
     }
+}
+
+/// The name an input's repaired file gets in an output folder: a compressed input is written decompressed, and a
+/// converted one takes the extension of its new format.
+fn out_name(input: &Source, to: Option<Format>) -> String {
+    let n = plain_name(&input.name);
+    let Some(to) = to else { return n };
+    let ext = match to {
+        Format::Stdf => "stdf",
+        Format::Atdf => "atdf",
+    };
+    match n.rsplit_once('.') {
+        Some((stem, e)) if ["stdf", "std", "atdf", "atd"].contains(&e.to_ascii_lowercase().as_str()) => {
+            if matches!((e.to_ascii_lowercase().as_str(), to), ("stdf" | "std", Format::Stdf) | ("atdf" | "atd", Format::Atdf)) {
+                n
+            } else {
+                format!("{stem}.{ext}")
+            }
+        }
+        _ => format!("{n}.{ext}"),
+    }
+}
+
+/// `name`, or `name_2`, `name_3`, ... before its extension when an earlier output already has it. Names are compared
+/// without regard to case, as Windows and macOS do.
+fn unique(used: &mut std::collections::HashSet<String>, name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => unique_with(used, s, &format!(".{e}")),
+        _ => unique_with(used, name, ""),
+    }
+}
+
+fn unique_with(used: &mut std::collections::HashSet<String>, stem: &str, ext: &str) -> String {
+    let mut out = format!("{stem}{ext}");
+    let mut n = 2;
+    while !used.insert(out.to_lowercase()) {
+        out = format!("{stem}_{n}{ext}");
+        n += 1;
+    }
+    out
 }
 
 fn numbered(p: &Path, n: usize) -> PathBuf {
@@ -130,10 +170,10 @@ fn numbered(p: &Path, n: usize) -> PathBuf {
     p.with_file_name(name)
 }
 
-fn report_path(base: &Option<PathBuf>, many: bool, input: &Source, ext: &str) -> Option<PathBuf> {
+fn report_path(base: &Option<PathBuf>, many: bool, name: &str, ext: &str) -> Option<PathBuf> {
     let b = base.as_ref()?;
     if many || b.is_dir() {
-        Some(b.join(format!("{}.{ext}", input.name)))
+        Some(b.join(format!("{name}.{ext}")))
     } else {
         Some(b.clone())
     }
@@ -144,7 +184,7 @@ fn now() -> u32 {
 }
 
 /// One file: returns its exit code and a line for the summary.
-fn run_one(a: &Args, many: bool, input: &Source) -> (i32, String, String) {
+fn run_one(a: &Args, many: bool, input: &Source, name: &str) -> (i32, String, String) {
     let raw = match input.read() {
         Ok(d) => d,
         Err(e) => return (2, format!("{}: {e}", input.label), String::new()),
@@ -167,7 +207,7 @@ fn run_one(a: &Args, many: bool, input: &Source) -> (i32, String, String) {
     let code = out.report.exit_code();
     let text = out.report.to_text();
     if !a.dry_run {
-        if let Some(p) = out_path(a, many, input) {
+        if let Some(p) = out_path(a, many, name) {
             let n = out.pieces.len();
             for (i, bytes) in out.pieces.iter().enumerate() {
                 // Several files found in one input are written as NAME_001.ext, NAME_002.ext, ...
@@ -178,11 +218,12 @@ fn run_one(a: &Args, many: bool, input: &Source) -> (i32, String, String) {
             }
         }
     }
-    if let Some(p) = report_path(&a.report, many, input, "report.txt") {
-        let _ = std::fs::write(p, &text);
-    }
-    if let Some(p) = report_path(&a.json, many, input, "report.json") {
-        let _ = std::fs::write(p, out.report.to_json());
+    for (p, body) in [(report_path(&a.report, many, name, "report.txt"), text.clone()), (report_path(&a.json, many, name, "report.json"), out.report.to_json())] {
+        if let Some(p) = p {
+            if let Err(e) = std::fs::write(&p, body) {
+                return (2, format!("{}: cannot write {}: {e}", input.label, p.display()), text);
+            }
+        }
     }
     let r = &out.report;
     let left = r.not_repaired();
@@ -376,6 +417,7 @@ fn export_main(args: Vec<String>) -> ExitCode {
     if srcs.is_empty() {
         worst = 2;
     }
+    let mut used = std::collections::HashSet::new();
     for p in &srcs {
         let raw = match p.read() {
             Ok(d) => d,
@@ -393,12 +435,14 @@ fn export_main(args: Vec<String>) -> ExitCode {
                 continue;
             }
         };
-        let mut stem = p.name.clone();
-        for ext in [".gz", ".bz2", ".stdf", ".atdf", ".std", ".atd"] {
-            if let Some(s) = stem.strip_suffix(ext) {
+        let mut stem = plain_name(&p.name);
+        if let Some((s, e)) = stem.rsplit_once('.') {
+            if ["stdf", "atdf", "std", "atd"].contains(&e.to_ascii_lowercase().as_str()) {
                 stem = s.to_string();
             }
         }
+        // Two inputs with one name get NAME and NAME_2, so that their tables do not write over each other.
+        let stem = unique_with(&mut used, &stem, "");
         let opened = Outputs::new(&tables, |t| {
             let f = std::fs::File::create(dir.join(format!("{stem}.{}.csv", t.name())))?;
             Ok(Box::new(std::io::BufWriter::new(f)))
@@ -516,6 +560,7 @@ fn split_main(args: Vec<String>) -> ExitCode {
     }
     let mut worst = if srcs.is_empty() { 2 } else { 0 };
     let now = if atr { Some(now()) } else { None };
+    let mut used = std::collections::HashSet::new();
     for p in &srcs {
         let streams = match read_streams(p, format) {
             Ok(s) => s,
@@ -530,8 +575,9 @@ fn split_main(args: Vec<String>) -> ExitCode {
             match split(s, by, to, now) {
                 Ok(outs) => {
                     for o in outs {
-                        if let Err(e) = std::fs::write(dir.join(&o.name), &o.bytes) {
-                            eprintln!("{}: cannot write {}: {e}", p.label, o.name);
+                        let name = unique(&mut used, &o.name);
+                        if let Err(e) = std::fs::write(dir.join(&name), &o.bytes) {
+                            eprintln!("{}: cannot write {name}: {e}", p.label);
                             worst = 2;
                             continue;
                         }
@@ -720,10 +766,16 @@ fn real_main(argv: Vec<String>) -> ExitCode {
         return ExitCode::from(2);
     }
     if many {
-        if let Some(o) = &a.output {
-            let _ = std::fs::create_dir_all(o);
+        for d in [&a.output, &a.report, &a.json].into_iter().flatten() {
+            if let Err(e) = std::fs::create_dir_all(d) {
+                eprintln!("stdf-tools: cannot make {}: {e}", d.display());
+                return ExitCode::from(2);
+            }
         }
     }
+    // Two inputs with one name (from two folders, say) must not write over each other.
+    let mut used = std::collections::HashSet::new();
+    let names: Vec<String> = inputs.iter().map(|i| unique(&mut used, &out_name(i, a.to))).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|s| {
@@ -733,7 +785,7 @@ fn real_main(argv: Vec<String>) -> ExitCode {
                 if i >= inputs.len() {
                     break;
                 }
-                let r = run_one(&a, many, &inputs[i]);
+                let r = run_one(&a, many, &inputs[i], &names[i]);
                 results.lock().unwrap().push((i, r));
             });
         }

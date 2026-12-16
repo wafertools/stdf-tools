@@ -26,57 +26,63 @@ fn rd16(d: &[u8], o: Order) -> usize {
     }
 }
 
-/// Does a run of well-formed records start at `pos`? Up to `depth` records, ending exactly at the end of the file counts.
-fn chain_ok(d: &[u8], mut pos: usize, o: Order, depth: usize, strict: bool) -> bool {
-    for _ in 0..depth {
-        if pos == d.len() {
-            return true;
-        }
-        if pos + 4 > d.len() {
-            return false;
-        }
-        let len = rd16(&d[pos..], o);
-        let (t, u) = (d[pos + 2], d[pos + 3]);
-        let defined = lookup(t, u).is_some() || t == 180 || t == 181;
-        if !(if strict { defined } else { known_code(t, u) }) || pos + 4 + len > d.len() {
-            return false;
-        }
-        pos += 4 + len;
-    }
-    true
+/// A code the spec defines, or 180/181, which it reserves for named software.
+fn defined(typ: u8, sub: u8) -> bool {
+    lookup(typ, sub).is_some() || typ == 180 || typ == 181
 }
 
-/// How many records in a row (up to `max`) are well formed from `pos`; reaching the end of the file counts as `max`.
+/// The record header at `pos`, when its code is known and the record fits the file: whether the code is defined, and
+/// where the record ends.
+fn header(d: &[u8], pos: usize, o: Order) -> Option<(bool, usize)> {
+    if pos + 4 > d.len() || !known_code(d[pos + 2], d[pos + 3]) {
+        return None;
+    }
+    let end = pos + 4 + rd16(&d[pos..], o);
+    (end <= d.len()).then_some((defined(d[pos + 2], d[pos + 3]), end))
+}
+
+/// Does a record with a known code (defined or custom) start at `pos` and fit the file? The end of the file counts.
+fn fits_known(d: &[u8], pos: usize, o: Order) -> bool {
+    pos == d.len() || header(d, pos, o).is_some()
+}
+
+/// How many defined records in a row (up to `max`) start at `pos`; reaching the end of the file counts as `max`. The
+/// run must start at a defined record. Custom records inside it that fit are stepped over and not counted: custom codes
+/// (200 and up) match too much random data to vouch for a position, but a file may hold any number of them in a row.
 fn chain_depth(d: &[u8], mut pos: usize, o: Order, max: usize) -> usize {
-    for n in 0..max {
+    let mut n = 0;
+    while n < max {
         if pos == d.len() {
             return max;
         }
-        if pos + 4 > d.len() {
-            return n;
+        match header(d, pos, o) {
+            Some((true, end)) => {
+                n += 1;
+                pos = end;
+            }
+            Some((false, end)) if n > 0 => pos = end,
+            _ => return n,
         }
-        let len = rd16(&d[pos..], o);
-        let (t, u) = (d[pos + 2], d[pos + 3]);
-        if !(lookup(t, u).is_some() || t == 180 || t == 181) || pos + 4 + len > d.len() {
-            return n;
-        }
-        pos += 4 + len;
     }
     max
 }
 
-/// Is `pos` a believable place for a record to start? A defined record type fitting the file is believable. A custom
-/// code (200 and up) is believable only when what follows it is also a defined record or the end of the file, because
-/// custom codes match too much random data to stand alone.
-fn boundary_ok(d: &[u8], pos: usize, o: Order) -> bool {
-    if chain_ok(d, pos, o, 1, true) {
-        return true;
+/// Is `pos` a believable place for a record to start? A defined record that fits the file is. Custom records are
+/// believable when, stepped over, they lead to a defined record or to the end of the file, because custom codes match
+/// too much random data to stand alone. A thousand custom records that fit, one after another, are not chance either, and
+/// stopping there keeps a long run of them from being walked again at each of its records.
+fn boundary_ok(d: &[u8], mut pos: usize, o: Order) -> bool {
+    for _ in 0..1000 {
+        if pos == d.len() {
+            return true;
+        }
+        match header(d, pos, o) {
+            Some((true, _)) => return true,
+            Some((false, end)) => pos = end,
+            None => return false,
+        }
     }
-    if pos + 4 <= d.len() && known_code(d[pos + 2], d[pos + 3]) {
-        let end = pos + 4 + rd16(&d[pos..], o);
-        return end <= d.len() && chain_ok(d, end, o, 1, true);
-    }
-    false
+    true
 }
 
 /// Where the next record really starts, at or after `from`. The first offset that begins two well-formed records is
@@ -230,8 +236,7 @@ pub fn parse_with(d: &[u8], fold: bool, rep: &mut Report) -> Result<Parsed, Stri
 
         // The header is believable when its code is defined, it fits, and what follows it is believable too. A custom
         // code (200 and up) matches too much random data to vouch for what follows, so it needs the looser test.
-        let defined = lookup(typ, sub).is_some() || typ == 180 || typ == 181;
-        if known && end <= d.len() && (boundary_ok(d, end, order) || (!defined && chain_ok(d, end, order, 1, false))) {
+        if known && end <= d.len() && (boundary_ok(d, end, order) || (!defined(typ, sub) && fits_known(d, end, order))) {
             push(&mut recs, typ, sub, &d[body_start..end], order, pos, true, rep);
             pos = end;
             continue;
@@ -278,13 +283,20 @@ pub fn parse_with(d: &[u8], fold: bool, rep: &mut Report) -> Result<Parsed, Stri
             (true, None) if end > d.len() || !boundary_ok(d, end, order) => {
                 // Nothing follows that looks like a record: the file ends inside this one.
                 let have = d.len() - body_start;
+                let problem = if end > d.len() {
+                    format!("REC_LEN {len} runs past the end of the file; {have} byte(s) are present")
+                } else {
+                    // REC_LEN ends inside the file, but the body does not read cleanly and no record starts after it:
+                    // REC_LEN is taken to be too small.
+                    format!("REC_LEN {len} does not fit the record, and no record follows it; the {have} byte(s) to the end of the file are taken as its body")
+                };
                 rep.add(
                     Severity::Error,
                     Some(pos as u64),
                     &code_name(typ, sub),
                     None,
                     "STDF V4 p.6",
-                    format!("REC_LEN {len} runs past the end of the file; {have} byte(s) are present"),
+                    problem,
                     Action::Truncated,
                     Some("the bytes that are present are kept".into()),
                 );
@@ -371,33 +383,63 @@ pub fn for_each_in_run(data: &[u8], order: Order, run: &RunInfo, mut f: impl FnM
 
 /// Serialise records in the given byte order. `data` is the input the records were read from: stretches of records that
 /// were left in it are copied back as they are.
-pub fn write(recs: &[Rec], order: Order, data: &[u8]) -> Vec<u8> {
+/// The most bytes a record body can hold: REC_LEN is a U2.
+pub const MAX_BODY: usize = 65535;
+
+/// Write the records. A record whose body would not fit REC_LEN is left out and reported: writing it cut short would
+/// make a record that cannot be read.
+pub fn write(recs: &[Rec], order: Order, data: &[u8], rep: &mut Report) -> Vec<u8> {
     let mut out = Vec::new();
+    let mut put = |out: &mut Vec<u8>, r: &Rec| {
+        if let Err(n) = push_record(out, r, order) {
+            too_long(r, n, rep);
+        }
+    };
     for r in recs {
         if let Some(run) = &r.run {
             if run.atdf.is_none() {
                 out.extend_from_slice(&data[run.start..run.end]);
             } else {
                 // A stretch read from ATDF text: its records are read again and written in binary.
-                run.for_each(data, order, |x| push_record(&mut out, &x, order));
+                run.for_each(data, order, |x| put(&mut out, &x));
             }
             continue;
         }
-        push_record(&mut out, r, order);
+        put(&mut out, r);
     }
     out
 }
 
-pub(crate) fn push_record(out: &mut Vec<u8>, r: &Rec, order: Order) {
+/// Report a record left out because its body would be `n` bytes.
+pub fn too_long(r: &Rec, n: usize, rep: &mut Report) {
+    rep.add(Severity::Error, Some(r.at), &r.name(), None, "STDF V4 p.6", format!("the record would be {n} bytes; an STDF record holds at most {MAX_BODY}"), Action::Dropped, None);
+    rep.records_dropped += 1;
+    rep.records_written = rep.records_written.saturating_sub(1);
+}
+
+/// The length of the record's body when it is written, if that is more than REC_LEN can hold.
+pub fn over_long(r: &Rec, order: Order) -> Option<usize> {
+    if r.packed || r.run.is_some() {
+        return None;
+    }
+    Some(encode(r, order).len()).filter(|n| *n > MAX_BODY)
+}
+
+/// Write one record, or say how long its body would be when it does not fit.
+pub(crate) fn push_record(out: &mut Vec<u8>, r: &Rec, order: Order) -> Result<(), usize> {
     {
         let body = encode(r, order);
-        let len = body.len().min(65535);
+        let len = body.len();
+        if len > MAX_BODY {
+            return Err(len);
+        }
         match order {
             Order::Le => out.extend_from_slice(&[len as u8, (len >> 8) as u8]),
             Order::Be => out.extend_from_slice(&[(len >> 8) as u8, len as u8]),
         }
         out.push(r.typ);
         out.push(r.sub);
-        out.extend_from_slice(&body[..len]);
+        out.extend_from_slice(&body);
     }
+    Ok(())
 }

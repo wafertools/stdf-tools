@@ -141,7 +141,7 @@ fn cell(out: &mut String, s: &str) {
 // ---- reading values out of records ---------------------------------------------------------------------------------
 
 fn text(r: &Rec, f: &str) -> String {
-    r.c(f).map(|b| String::from_utf8_lossy(b).trim().to_string()).unwrap_or_default()
+    r.c(f).map(|b| crate::record::latin1(b).trim().to_string()).unwrap_or_default()
 }
 
 fn num(o: Option<u64>) -> String {

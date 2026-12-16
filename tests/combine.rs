@@ -17,7 +17,11 @@ const E_: E = E::Le;
 
 /// A lot as a file: `wafers` are (WAFER_ID, part count); every fourth part fails.
 fn lot_file(lot: &str, wafers: &[(&str, u32)]) -> Vec<u8> {
-    let e = E_;
+    lot_file_in(E_, lot, wafers)
+}
+
+/// As `lot_file`, in the byte order `e`.
+fn lot_file_in(e: E, lot: &str, wafers: &[(&str, u32)]) -> Vec<u8> {
     let mut r: Vec<Vec<u8>> = Vec::new();
     r.push(rec(e, 0, 10, &body(e, |w| {
         w.u1(2);
@@ -237,6 +241,25 @@ fn splitting_then_merging_gives_the_lot_back() {
     }
     // The bins agree on the counts, which the merge rebuilt from the parts.
     assert_eq!(a["bins"], b["bins"]);
+}
+
+#[test]
+fn a_merge_of_files_in_both_byte_orders_keeps_every_value() {
+    let (le, be) = (lot_file_in(E::Le, "LOT9", &[("W01", 6)]), lot_file_in(E::Be, "LOT9", &[("W02", 5)]));
+    for (first, second) in [(&le, &be), (&be, &le)] {
+        let a = load("a.stdf", first, None).unwrap().remove(0);
+        let b = load("b.stdf", second, None).unwrap().remove(0);
+        let merged = merge(&[&a, &b], None, Some(1_800_000_000), None).unwrap();
+        clean(&merged);
+        let (ta, tb, tm) = (tables(first), tables(second), tables(&merged.bytes));
+        // Every value of every part and result, without part_seq, which counts the parts of each file.
+        for t in ["parts", "results"] {
+            let seq = ta[t][0].split(',').position(|c| c == "part_seq").unwrap();
+            let rows = |v: &[String]| -> Vec<String> { v.iter().map(|l| l.split(',').enumerate().filter(|(i, _)| *i != seq).map(|(_, c)| c).collect::<Vec<_>>().join(",")).collect() };
+            let want: Vec<String> = rows(&ta[t]).into_iter().chain(rows(&tb[t][1..])).collect();
+            assert_eq!(rows(&tm[t]), want, "{t}");
+        }
+    }
 }
 
 #[test]

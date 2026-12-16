@@ -107,11 +107,33 @@ fn finish(recs: Vec<record::Rec>, data: &[u8], order: record::Order, same: Forma
         let until = starts.get(i + 1).copied().unwrap_or(u64::MAX);
         let mut opts = opts.clone();
         opts.earlier.extend(report.issues[..read].iter().filter(|x| x.action.changes_file() && (from..until).contains(&x.at.unwrap_or(0))).map(|x| (x.action, x.rec.clone(), x.field.clone())));
-        let recs = check::repair(g, data, order, &opts, report);
+        let mut recs = check::repair(g, data, order, &opts, report);
+        // Records ATDF cannot hold are left out here rather than when writing, so that the records kept for viewing
+        // and editing are the records of the file.
+        if opts.to.unwrap_or(same) == Format::Stdf {
+            recs.retain(|r| match stdf::over_long(r, order) {
+                Some(n) => {
+                    report.records_written += 1; // taken off again by too_long
+                    stdf::too_long(r, n, report);
+                    false
+                }
+                None => true,
+            });
+        }
+        if opts.to.unwrap_or(same) == Format::Atdf {
+            recs.retain(|r| {
+                let keep = r.run.is_some() || atdf::has_form(r);
+                if !keep {
+                    report.records_written += 1; // taken off again by no_form
+                    atdf::no_form(r, report);
+                }
+                keep
+            });
+        }
         report.records_repaired += recs.iter().filter(|r| r.repaired).count() as u64;
         report.records_written += recs.iter().map(|r| r.count()).sum::<u64>();
         pieces.push(match opts.to.unwrap_or(same) {
-            Format::Stdf => stdf::write(&recs, order, data),
+            Format::Stdf => stdf::write(&recs, order, data, report),
             Format::Atdf => atdf::write(&recs, order, data, report),
         });
         kept.push(recs);

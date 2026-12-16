@@ -202,7 +202,8 @@ fn fix_dn(rec: &mut Rec, field: &str, rep: &mut Report) {
 
 #[derive(Clone)]
 pub struct Options {
-    /// Create records the spec requires but the file lacks (FAR, MIR, PCR, MRR, PIR/PRR and WIR/WRR partners).
+    /// Create records the spec requires but the file lacks (MIR, PCR, MRR, PIR/PRR and WIR/WRR partners). A missing FAR
+    /// is added whatever this says: the file cannot be read without one.
     pub synthesise: bool,
     /// Drop records whose type the spec does not define.
     pub drop_unknown: bool,
@@ -480,7 +481,11 @@ fn pair_parts(recs: &mut Vec<Rec>, opts: &Options, rep: &mut Report) -> Vec<(u64
             if open.remove(&k).is_some() {
                 close_part(k, &mut out, opts, rep, &mut dropped, "a new PIR for the same head and site starts while the previous part has no PRR");
             }
-            orphan.remove(&k);
+            // Test records since the last part on this head and site, with no PRR after them: they belong to no part.
+            if let Some(i) = orphan.remove(&k) {
+                let n = out[i..].iter().filter(|x| matches!(x.kind(), "PTR" | "MPR" | "FTR") && site_key(x) == k && !x.is_default_only()).count();
+                rep.add(Severity::Warning, Some(out[i].at), &out[i].name(), None, "STDF V4 p.45, p.51, p.55", format!("{n} test record(s) for head {} site {} sit between two parts, outside any PIR/PRR pair", k.0, k.1), Action::Kept, Some("no PIR or PRR says which part these belong to, so they are left as written".into()));
+            }
             open.insert(k, r.at);
         } else if r.is("PRR") {
             let k = site_key(&r);
@@ -536,6 +541,7 @@ fn close_part(k: (u64, u64), out: &mut Vec<Rec>, opts: &Options, rep: &mut Repor
             n += 1;
         }
     }
+    rep.records_dropped += n;
     rep.add(
         Severity::Error,
         None,

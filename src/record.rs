@@ -184,6 +184,25 @@ impl Rec {
         std::borrow::Cow::Owned(r)
     }
 
+    /// The record for a file written in `to`, from a file read in `from`. Packed values are decoded, and the typed
+    /// fields of a GDR are turned round, so that nothing is copied in the other byte order. `None` for a record whose
+    /// layout is unknown, whose bytes cannot be turned round.
+    pub fn in_order(&self, from: Order, to: Order) -> Option<Rec> {
+        if from == to {
+            return Some(self.clone());
+        }
+        if self.def.is_none() || self.fields.is_empty() {
+            return None;
+        }
+        let mut r = self.unpacked(from).into_owned();
+        if r.is("GDR") {
+            if let (Some(cnt), Some(Val::Raw(b))) = (r.u("FLD_CNT"), r.get("GEN_DATA").cloned()) {
+                r.set("GEN_DATA", Val::Raw(gdr_swap(&b, from, cnt as usize)));
+            }
+        }
+        Some(r)
+    }
+
     pub fn idx(&self, field: &str) -> Option<usize> {
         self.fields.iter().position(|f| f.name == field)
     }
@@ -420,6 +439,48 @@ pub fn gdr_walk(b: &[u8], order: Order, count: usize) -> (usize, usize) {
     (good, good_end)
 }
 
+/// GDR data read in `from` with each number turned round for the other byte order. Bytes after the last field that
+/// parses are kept as they are.
+pub fn gdr_swap(b: &[u8], from: Order, count: usize) -> Vec<u8> {
+    let mut out = b.to_vec();
+    let mut c = Cur { b, pos: 0, order: from };
+    for _ in 0..count {
+        let Some(code) = c.take(1).map(|s| s[0]) else { break };
+        let width = match code {
+            0 => 0,
+            1 | 4 | 13 => 1,
+            2 | 5 => 2,
+            3 | 6 | 7 => 4,
+            8 => 8,
+            10 | 11 => match c.take(1) {
+                Some(n) => {
+                    if c.take(n[0] as usize).is_none() {
+                        break;
+                    }
+                    continue;
+                }
+                None => break,
+            },
+            12 => {
+                let at = c.pos;
+                let Some(bits) = c.uint(2) else { break };
+                out[at..at + 2].reverse();
+                if c.take((bits as usize).div_ceil(8)).is_none() {
+                    break;
+                }
+                continue;
+            }
+            _ => break,
+        };
+        let at = c.pos;
+        if c.take(width).is_none() {
+            break;
+        }
+        out[at..at + width].reverse();
+    }
+    out
+}
+
 fn rd(rep: &mut Report, at: u64, rec: &RecDef, field: Option<&str>, sev: Severity, problem: String, act: Action, detail: Option<String>) {
     rep.add(sev, Some(at), rec.name, field, rec.spec, problem, act, detail);
 }
@@ -514,31 +575,58 @@ pub fn decode(typ: u8, sub: u8, body: &[u8], order: Order, at: u64, rep: &mut Re
 /// Make every array's count field agree with the elements actually present.
 fn fix_counts(rec: &mut Rec, order: Order, rep: &mut Report) {
     let def = rec.def.unwrap();
+    // Arrays that share a count (PLR, MPR, FTR, NMR) are put right together, so that they keep one length.
+    let mut seen: Vec<&str> = Vec::new();
     for i in 0..rec.fields.len() {
         let Some((_, cname)) = rec.fields[i].array else { continue };
+        if seen.contains(&cname) {
+            continue;
+        }
+        seen.push(cname);
         let ci = rec.idx(cname).unwrap();
-        let want = rec.vals[ci].as_ref().and_then(|v| v.as_u());
-        let have = match &rec.vals[i] {
-            Some(Val::Arr(a)) => Some(a.len() as u64),
+        let Some(want) = rec.vals[ci].as_ref().and_then(|v| v.as_u()) else { continue };
+        let members: Vec<usize> = (0..rec.fields.len()).filter(|&m| rec.fields[m].array.map(|(_, c)| c) == Some(cname)).collect();
+        let len = |rec: &Rec, m: usize| match &rec.vals[m] {
+            Some(Val::Arr(a)) => Some(a.len()),
             _ => None,
         };
-        match (want, have) {
-            (Some(w), Some(h)) if w != h => {
-                rec.vals[ci] = Some(Val::U(h));
+        let present: Vec<usize> = members.iter().filter_map(|&m| len(rec, m)).collect();
+        let names = |ms: &[usize]| ms.iter().map(|&m| rec.fields[m].name).collect::<Vec<_>>().join(", ");
+        if present.is_empty() {
+            // Every array is absent although the count says otherwise.
+            if want != 0 {
+                rec.vals[ci] = Some(Val::U(0));
+                for &m in &members {
+                    rec.vals[m] = Some(Val::Arr(Vec::new()));
+                }
                 rec.repaired = true;
-                rd(rep, rec.at, def, Some(cname), Severity::Error, format!("count is {w} but {h} element(s) of {} are present", rec.fields[i].name), Action::Corrected, Some(format!("count set to {h}")));
+                rd(rep, rec.at, def, Some(cname), Severity::Error, format!("count is {want} but {} is absent", names(&members)), Action::Corrected, Some("count set to 0".into()));
             }
-            (Some(w), None) if w != 0 => {
-                // The array is absent although the count says otherwise.
-                let was_present = rec.vals[ci].is_some();
-                if was_present {
-                    rec.vals[ci] = Some(Val::U(0));
-                    rec.vals[i] = Some(Val::Arr(Vec::new()));
-                    rec.repaired = true;
-                    rd(rep, rec.at, def, Some(cname), Severity::Error, format!("count is {w} but {} is absent", rec.fields[i].name), Action::Corrected, Some("count set to 0".into()));
+            continue;
+        }
+        let n = *present.iter().min().unwrap() as u64;
+        let differ: Vec<usize> = members.iter().copied().filter(|&m| len(rec, m).is_some_and(|l| l as u64 != want)).collect();
+        if n != want || !differ.is_empty() {
+            let have = members.iter().filter_map(|&m| len(rec, m).map(|l| format!("{} {l}", rec.fields[m].name))).collect::<Vec<_>>().join(", ");
+            rec.vals[ci] = Some(Val::U(n));
+            for &m in &members {
+                if let Some(Val::Arr(a)) = &mut rec.vals[m] {
+                    a.truncate(n as usize);
                 }
             }
-            _ => {}
+            rec.repaired = true;
+            let detail = if present.iter().all(|&l| l as u64 == n) { format!("count set to {n}") } else { format!("count set to {n}; the longer arrays cut to {n}") };
+            rd(rep, rec.at, def, Some(cname), Severity::Error, format!("count is {want} but the arrays hold {have} element(s)"), Action::Corrected, Some(detail));
+        }
+        // An array left out while the others are there is written with the spec's missing value for each element.
+        let absent: Vec<usize> = members.iter().copied().filter(|&m| len(rec, m).is_none()).collect();
+        if n > 0 && !absent.is_empty() {
+            for &m in &absent {
+                let elem = rec.fields[m].array.unwrap().0;
+                rec.vals[m] = Some(Val::Arr(vec![missing_elem(elem); n as usize]));
+            }
+            rec.repaired = true;
+            rd(rep, rec.at, def, Some(cname), Severity::Error, format!("count is {n} but {} is absent", names(&absent)), Action::Placeholder, Some(format!("{} written with {n} placeholder element(s)", names(&absent))));
         }
     }
     if rec.is("GDR") {
@@ -560,6 +648,23 @@ fn max_of(t: Ty) -> u64 {
         Ty::U2 => 0xFFFF,
         Ty::U4 => 0xFFFF_FFFF,
         _ => u64::MAX,
+    }
+}
+
+/// STDF text as a string. A character is one byte, read as Latin-1, as everywhere else in this crate.
+pub fn latin1(b: &[u8]) -> String {
+    b.iter().map(|&c| c as char).collect()
+}
+
+/// One element of an array that has to be written although it is not known.
+fn missing_elem(t: Ty) -> Val {
+    match t {
+        Ty::I1 | Ty::I2 | Ty::I4 => Val::I(0),
+        Ty::R4 | Ty::R8 => Val::R(f64::NAN),
+        Ty::Cn | Ty::Sn | Ty::C1 => Val::C(Vec::new()),
+        Ty::B1 => Val::B(vec![0]),
+        Ty::Bn => Val::B(Vec::new()),
+        _ => Val::U(0),
     }
 }
 
@@ -746,7 +851,17 @@ fn write_scalar(out: &mut Vec<u8>, t: Ty, v: &Val, order: Order) {
             put_uint(out, *bits as u64, 2, order);
             out.extend_from_slice(b);
         }
-        _ => {}
+        // A value of another type than the field's: the field is still written, as zeros, so that the fields after
+        // it stay in their places.
+        _ => {
+            debug_assert!(false, "{v:?} written to a {t:?} field");
+            let n = match t {
+                Ty::Sn | Ty::Dn => 2,
+                Ty::Cn | Ty::Bn | Ty::C1 | Ty::B1 => 1,
+                _ => width(t),
+            };
+            out.extend(std::iter::repeat_n(0u8, n));
+        }
     }
 }
 

@@ -151,7 +151,7 @@ struct Walk {
 }
 
 fn text(r: &Rec, field: &str) -> String {
-    r.c(field).map(|b| String::from_utf8_lossy(b).trim().to_string()).unwrap_or_default()
+    r.c(field).map(|b| crate::record::latin1(b).trim().to_string()).unwrap_or_default()
 }
 
 fn stated(r: &Rec, field: &str) -> Option<u64> {

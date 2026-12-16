@@ -278,7 +278,7 @@ pub(crate) fn parse_time(s: &str) -> Option<u32> {
     let (t, d) = s.trim().split_once(' ')?;
     let mut tp = t.split(':');
     let (h, mi, se) = (tp.next()?.parse::<i64>().ok()?, tp.next()?.parse::<i64>().ok()?, tp.next()?.parse::<i64>().ok()?);
-    if tp.next().is_some() || !(0..24).contains(&h) || !(0..60).contains(&mi) || !(0..60).contains(&se) {
+    if tp.next().is_some() {
         return None;
     }
     let mut dp = d.trim().split('-');
@@ -286,11 +286,10 @@ pub(crate) fn parse_time(s: &str) -> Option<u32> {
     let mname = dp.next()?;
     let mon = MONTHS.iter().position(|m| m.eq_ignore_ascii_case(mname))? as i64 + 1;
     let year = dp.next()?.parse::<i64>().ok()?;
-    if dp.next().is_some() || !(1..=31).contains(&day) || year < 1970 {
+    if dp.next().is_some() {
         return None;
     }
-    let secs = days_from_civil(year, mon, day) * 86400 + h * 3600 + mi * 60 + se;
-    u32::try_from(secs).ok()
+    crate::time::seconds(year, mon, day, h, mi, se).map(|t| t as u32)
 }
 
 fn format_time(t: u32) -> String {
@@ -443,6 +442,13 @@ fn put(rec: &mut Rec, cx: &mut Ctx, a: &AF, raw: &str) {
                     rec.set(c, Val::U(0));
                 }
                 cx.err(Severity::Warning, a.atdf, "required list is empty".into(), Action::Kept, Some("kept as an empty list".into()));
+            }
+            // An optional list left empty has no entries, and its count is 0: for an RDR, every bin was retested.
+            IntList => {
+                rec.vals[idx] = Some(Val::Arr(Vec::new()));
+                if let Some((_, c)) = rec.fields[idx].array {
+                    rec.set(c, Val::U(0));
+                }
             }
             _ if a.req => cx.err(Severity::Error, a.atdf, "required field is empty".into(), Action::Placeholder, Some("the STDF placeholder for a missing required value is written".into())),
             _ => {}
@@ -763,12 +769,16 @@ fn text_of(f: &[&str], i: usize) -> String {
     f.get(i).copied().unwrap_or("").to_string()
 }
 
-fn set_text(rec: &mut Rec, field: &str, s: &str) {
+fn set_text(rec: &mut Rec, cx: &mut Ctx, field: &str, s: &str) {
     let mut b: Vec<u8> = s.chars().map(|c| c as u32 as u8).collect();
     while b.last() == Some(&b' ') {
         b.pop();
     }
-    b.truncate(255);
+    // Long text is cut on conversion (ATDF p.1-8), and the report says so, as `put` does.
+    if b.len() > 255 {
+        cx.err(Severity::Warning, field, format!("{} characters; the STDF field holds 255", b.len()), Action::Truncated, None);
+        b.truncate(255);
+    }
     if !b.is_empty() {
         rec.set(field, Val::C(b));
     }
@@ -781,7 +791,7 @@ fn put_one(rec: &mut Rec, cx: &mut Ctx, atdf: &'static str, stdf: &'static str, 
 fn prr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
     put_one(rec, cx, "Head Number", "HEAD_NUM", Int, true, &text_of(f, 0));
     put_one(rec, cx, "Site Number", "SITE_NUM", Int, true, &text_of(f, 1));
-    set_text(rec, "PART_ID", f.get(2).copied().unwrap_or(""));
+    set_text(rec, cx, "PART_ID", f.get(2).copied().unwrap_or(""));
     put_one(rec, cx, "Num. of Tests", "NUM_TEST", Int, true, &text_of(f, 3));
     let mut flg: u8 = 0;
     match f.get(4).map(|s| s.trim()).unwrap_or("") {
@@ -810,7 +820,7 @@ fn prr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
     }
     rec.set("PART_FLG", Val::B(vec![flg]));
     put_one(rec, cx, "Test Time", "TEST_T", Int, false, &text_of(f, 11));
-    set_text(rec, "PART_TXT", f.get(12).copied().unwrap_or(""));
+    set_text(rec, cx, "PART_TXT", f.get(12).copied().unwrap_or(""));
     put_one(rec, cx, "Part Fix Data", "PART_FIX", Hex, false, &text_of(f, 13));
     if f.len() > 14 {
         cx.err(Severity::Warning, "-", format!("{} fields; the spec defines 14", f.len()), Action::Dropped, Some("the extra fields were removed".into()));
@@ -821,13 +831,13 @@ fn tsr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
     put_one(rec, cx, "Head Number", "HEAD_NUM", All, false, &text_of(f, 0));
     put_one(rec, cx, "Site Number", "SITE_NUM", All, false, &text_of(f, 1));
     put_one(rec, cx, "Test Number", "TEST_NUM", Int, true, &text_of(f, 2));
-    set_text(rec, "TEST_NAM", f.get(3).copied().unwrap_or(""));
+    set_text(rec, cx, "TEST_NAM", f.get(3).copied().unwrap_or(""));
     put_one(rec, cx, "Test Type", "TEST_TYP", Chr, false, &text_of(f, 4));
     put_one(rec, cx, "Execut. Count", "EXEC_CNT", Int, false, &text_of(f, 5));
     put_one(rec, cx, "Fail Count", "FAIL_CNT", Int, false, &text_of(f, 6));
     put_one(rec, cx, "Alarm Count", "ALRM_CNT", Int, false, &text_of(f, 7));
-    set_text(rec, "SEQ_NAME", f.get(8).copied().unwrap_or(""));
-    set_text(rec, "TEST_LBL", f.get(9).copied().unwrap_or(""));
+    set_text(rec, cx, "SEQ_NAME", f.get(8).copied().unwrap_or(""));
+    set_text(rec, cx, "TEST_LBL", f.get(9).copied().unwrap_or(""));
     let mut opt: u8 = 0b1100_1000; // bits 3, 6, 7 are reserved and must be 1 (STDF V4 p.44)
     for (i, (atdf, stdf, bit)) in [("Test Time", "TEST_TIM", 2u8), ("Test Min", "TEST_MIN", 0), ("Test Max", "TEST_MAX", 1), ("Test Sums", "TST_SUMS", 4), ("Test Squares", "TST_SQRS", 5)].into_iter().enumerate() {
         let t = text_of(f, 10 + i);
@@ -916,6 +926,45 @@ fn unit_prefix(units: &str) -> Option<(char, i8)> {
     }
 }
 
+/// The entries of a comma-separated ATDF list, read with `parse`. An entry that cannot be read is reported once for the
+/// field and written as `placeholder`, so that the entries after it keep their positions.
+fn list_in<T: Clone>(cx: &mut Ctx, field: &str, text: &str, placeholder: T, shown: &str, parse: impl Fn(&str) -> Option<T>) -> Vec<T> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut bad = Vec::new();
+    let out = text
+        .split(',')
+        .enumerate()
+        .map(|(i, e)| {
+            parse(e.trim()).unwrap_or_else(|| {
+                bad.push(format!("{:?} (entry {})", e.trim(), i + 1));
+                placeholder.clone()
+            })
+        })
+        .collect();
+    if !bad.is_empty() {
+        cx.err(Severity::Error, field, format!("{} cannot be read", bad.join(", ")), Action::Placeholder, Some(format!("written as {shown}, so that the entries after it keep their places")));
+    }
+    out
+}
+
+/// State lists: each character of each entry is one hexadecimal state.
+fn states_in(cx: &mut Ctx, field: &str, text: &str) -> Vec<u64> {
+    let mut bad = Vec::new();
+    let mut out = Vec::new();
+    for c in text.split(',').flat_map(|x| x.trim().chars().collect::<Vec<_>>()) {
+        out.push(c.to_digit(16).map(|d| d as u64).unwrap_or_else(|| {
+            bad.push(format!("{c:?} (state {})", out.len() + 1));
+            0
+        }));
+    }
+    if !bad.is_empty() {
+        cx.err(Severity::Error, field, format!("{} is not a hexadecimal state", bad.join(", ")), Action::Placeholder, Some("written as 0, so that the states after it keep their places".into()));
+    }
+    out
+}
+
 fn ptr_mpr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx, scaled: bool) {
     let is_ptr = rec.is("PTR");
     // ATDF positions.
@@ -933,11 +982,15 @@ fn ptr_mpr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx, scaled: bool) {
         result_missing = rec.get("RESULT").is_none();
     } else {
         result_missing = false;
-        let states = g(3);
-        let st: Vec<u64> = states.split(',').filter(|s| !s.trim().is_empty()).flat_map(|s| s.trim().chars().collect::<Vec<_>>()).filter_map(|c| c.to_digit(16).map(|d| d as u64)).collect();
-        let rs: Vec<f64> = g(4).split(',').filter(|s| !s.trim().is_empty()).filter_map(|s| s.trim().parse::<f64>().ok()).filter(|x| x.is_finite()).collect();
-        let idx: Vec<u64> = g(16).split(',').filter_map(|s| s.trim().parse::<u64>().ok()).filter(|n| *n <= 65535).collect();
+        let st = states_in(cx, "Return States", &g(3));
+        let rs: Vec<f64> = list_in(cx, "Result List", &g(4), f64::NAN, "NaN", |e| e.parse::<f64>().ok());
+        let idx: Vec<u64> = list_in(cx, "Return Index", &g(16), 0, "0", |e| e.parse::<u64>().ok().filter(|n| *n <= 65535));
         let icnt = idx.len().max(st.len());
+        // A list that is given but shorter than the other is filled up. An index list left out entirely is written as zeros.
+        if !idx.is_empty() && !st.is_empty() && idx.len() != st.len() {
+            let short = if idx.len() < st.len() { "Return Index" } else { "Return States" };
+            cx.err(Severity::Error, short, format!("{} state(s) but {} index(es)", st.len(), idx.len()), Action::Placeholder, Some(format!("{short} filled up to {icnt} with 0")));
+        }
         rec.set("RTN_ICNT", Val::U(icnt as u64));
         rec.set("RSLT_CNT", Val::U(rs.len() as u64));
         let mut st = st;
@@ -949,14 +1002,14 @@ fn ptr_mpr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx, scaled: bool) {
         rec.set("RTN_INDX", Val::Arr(idx.into_iter().map(Val::U).collect()));
     }
     flags_in(rec, cx, &g(3 + o + 1), &g(3 + o + 2), &g(3 + o + 5), is_ptr || true);
-    set_text(rec, "TEST_TXT", &g(3 + o + 3));
-    set_text(rec, "ALARM_ID", &g(3 + o + 4));
+    set_text(rec, cx, "TEST_TXT", &g(3 + o + 3));
+    set_text(rec, cx, "ALARM_ID", &g(3 + o + 4));
     let mut units = g(3 + o + 6);
     let prefix = if scaled { None } else { unit_prefix(units.trim()) };
     if let Some((c, _)) = prefix {
         units = units.trim()[c.len_utf8()..].to_string();
     }
-    set_text(rec, "UNITS", &units);
+    set_text(rec, cx, "UNITS", &units);
     let (lo_i, hi_i) = (3 + o + 7, 3 + o + 8);
     let (lo_spec_i, hi_spec_i) = if is_ptr { (15, 16) } else { (20, 21) };
     let (rs_i, ls_i, hs_i) = if is_ptr { (17, 18, 19) } else { (22, 23, 24) };
@@ -965,11 +1018,11 @@ fn ptr_mpr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx, scaled: bool) {
     if !is_ptr {
         put_one(rec, cx, "Starting Value", "START_IN", Float, false, &g(13));
         put_one(rec, cx, "Increment", "INCR_IN", Float, false, &g(14));
-        set_text(rec, "UNITS_IN", &g(15));
+        set_text(rec, cx, "UNITS_IN", &g(15));
     }
-    set_text(rec, "C_RESFMT", &g(if is_ptr { 12 } else { 17 }));
-    set_text(rec, "C_LLMFMT", &g(if is_ptr { 13 } else { 18 }));
-    set_text(rec, "C_HLMFMT", &g(if is_ptr { 14 } else { 19 }));
+    set_text(rec, cx, "C_RESFMT", &g(if is_ptr { 12 } else { 17 }));
+    set_text(rec, cx, "C_LLMFMT", &g(if is_ptr { 13 } else { 18 }));
+    set_text(rec, cx, "C_HLMFMT", &g(if is_ptr { 14 } else { 19 }));
     put_one(rec, cx, "Lo Spec. Limit", "LO_SPEC", Float, false, &g(lo_spec_i));
     put_one(rec, cx, "Hi Spec. Limit", "HI_SPEC", Float, false, &g(hi_spec_i));
     put_one(rec, cx, "Result scale", "RES_SCAL", Int, false, &g(rs_i));
@@ -1050,8 +1103,8 @@ fn ftr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
         }
     }
     rec.set("TEST_FLG", Val::B(vec![tf]));
-    set_text(rec, "VECT_NAM", &g(5));
-    set_text(rec, "TIME_SET", &g(6));
+    set_text(rec, cx, "VECT_NAM", &g(5));
+    set_text(rec, cx, "TIME_SET", &g(6));
     let mut opt: u8 = 0b1100_0000;
     for (i, (atdf, stdf, kind, bit)) in
         [("Cycle Count", "CYCL_CNT", Int, 0u8), ("Relative Addr.", "REL_VADR", Int, 1), ("Repeat Count", "REPT_CNT", Int, 2), ("Failing Bits", "NUM_FAIL", Int, 3), ("X Fail Addr.", "XFAIL_AD", Int, 4), ("Y Fail Addr.", "YFAIL_AD", Int, 4), ("Vector Offset", "VECT_OFF", Int, 5)]
@@ -1082,9 +1135,11 @@ fn ftr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
     }
     rec.set("OPT_FLAG", Val::B(vec![opt]));
     // Index/state arrays (ATDF p.2-43 to 2-45).
-    let list = |s: &str| -> Vec<u64> { s.split(',').filter(|x| !x.trim().is_empty()).filter_map(|x| x.trim().parse::<u64>().ok()).collect() };
-    let states = |s: &str| -> Vec<u64> { s.split(',').flat_map(|x| x.trim().chars().collect::<Vec<_>>()).filter_map(|c| c.to_digit(16).map(|d| d as u64)).collect() };
-    let (ri, rs, pi, ps) = (list(&g(14)), states(&g(15)), list(&g(16)), states(&g(17)));
+    let index = |e: &str| e.parse::<u64>().ok().filter(|n| *n <= 65535);
+    let ri = list_in(cx, "Return Index", &g(14), 0, "0", index);
+    let rs = states_in(cx, "Return States", &g(15));
+    let pi = list_in(cx, "Prog. Index", &g(16), 0, "0", index);
+    let ps = states_in(cx, "Prog. States", &g(17));
     if ri.len() != rs.len() {
         cx.err(Severity::Error, "Return States", format!("{} index(es) but {} state(s)", ri.len(), rs.len()), Action::Corrected, Some(format!("both cut to {}", ri.len().min(rs.len()))));
     }
@@ -1098,14 +1153,16 @@ fn ftr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
     rec.set("RTN_STAT", Val::Arr(rs[..rn].iter().map(|v| Val::U(*v)).collect()));
     rec.set("PGM_INDX", Val::Arr(pi[..pn].iter().map(|v| Val::U(*v)).collect()));
     rec.set("PGM_STAT", Val::Arr(ps[..pn].iter().map(|v| Val::U(*v)).collect()));
-    rec.set("FAIL_PIN", bits_of(&list(&g(18))));
-    set_text(rec, "OP_CODE", &g(19));
-    set_text(rec, "TEST_TXT", &g(20));
-    set_text(rec, "ALARM_ID", &g(21));
-    set_text(rec, "PROG_TXT", &g(22));
-    set_text(rec, "RSLT_TXT", &g(23));
+    let fail = list_in(cx, "Fail Pin", &g(18), None, "nothing", |e| e.parse::<u64>().ok().filter(|n| *n <= 65535).map(Some));
+    rec.set("FAIL_PIN", bits_of(&fail.into_iter().flatten().collect::<Vec<_>>()));
+    set_text(rec, cx, "OP_CODE", &g(19));
+    set_text(rec, cx, "TEST_TXT", &g(20));
+    set_text(rec, cx, "ALARM_ID", &g(21));
+    set_text(rec, cx, "PROG_TXT", &g(22));
+    set_text(rec, cx, "RSLT_TXT", &g(23));
     put_one(rec, cx, "Generator Num", "PATG_NUM", Int, false, &g(24));
-    rec.set("SPIN_MAP", bits_of(&list(&g(25))));
+    let spin = list_in(cx, "Spin Map", &g(25), None, "nothing", |e| e.parse::<u64>().ok().filter(|n| *n <= 65535).map(Some));
+    rec.set("SPIN_MAP", bits_of(&spin.into_iter().flatten().collect::<Vec<_>>()));
 }
 
 /// A list of PMR indexes as the STDF bit field: bit n set for index n (STDF V4 p.58-59).
@@ -1138,32 +1195,34 @@ fn indexes_of(v: Option<&Val>) -> Vec<u64> {
 
 fn plr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
     let g = |i: usize| text_of(f, i);
-    let idx: Vec<u64> = g(0).split(',').filter(|s| !s.trim().is_empty()).filter_map(|s| s.trim().parse::<u64>().ok()).collect();
+    let idx: Vec<u64> = list_in(cx, "Index Array", &g(0), 0, "0", |e| e.parse::<u64>().ok().filter(|n| *n <= 65535));
     let n = idx.len();
     if n == 0 {
         cx.err(Severity::Error, "Index Array", "required field is empty".into(), Action::Placeholder, None);
     }
     rec.set("GRP_CNT", Val::U(n as u64));
     rec.set("GRP_INDX", Val::Arr(idx.into_iter().map(Val::U).collect()));
-    let fit = |mut v: Vec<u64>| {
+    // A list given with another length than the index list is cut or filled up with 0 (no mode, the default radix).
+    let fit = |cx: &mut Ctx, field: &str, mut v: Vec<u64>| {
+        if !v.is_empty() && v.len() != n {
+            cx.err(Severity::Error, field, format!("{} entries for {n} index(es)", v.len()), Action::Corrected, Some(format!("{} to {n}", if v.len() > n { "cut" } else { "filled up with 0" })));
+        }
         v.resize(n, 0);
         Val::Arr(v.into_iter().map(Val::U).collect())
     };
-    let modes: Vec<u64> = g(1).split(',').filter(|s| !s.trim().is_empty()).filter_map(|s| u64::from_str_radix(s.trim(), 16).ok()).collect();
-    let radix: Vec<u64> = g(2)
-        .split(',')
-        .filter(|_| !g(2).is_empty())
-        .map(|s| match s.trim() {
-            "B" => 2,
-            "O" => 8,
-            "D" => 10,
-            "H" => 16,
-            "S" => 20,
-            _ => 0,
-        })
-        .collect();
-    rec.set("GRP_MODE", fit(modes));
-    rec.set("GRP_RADX", fit(radix));
+    let modes: Vec<u64> = list_in(cx, "Group Mode", &g(1), 0, "0", |e| u64::from_str_radix(e, 16).ok().filter(|m| *m <= 65535));
+    let radix: Vec<u64> = list_in(cx, "Group Radix", &g(2), 0, "0 (the default radix)", |e| match e {
+        "B" => Some(2),
+        "O" => Some(8),
+        "D" => Some(10),
+        "H" => Some(16),
+        "S" => Some(20),
+        _ => None,
+    });
+    let modes = fit(cx, "Group Mode", modes);
+    let radix = fit(cx, "Group Radix", radix);
+    rec.set("GRP_MODE", modes);
+    rec.set("GRP_RADX", radix);
     // State lists: one per index, separated by '/'; entries by ','; one or two characters each.
     for (pos, (chal, char_)) in [(3usize, ("PGM_CHAL", "PGM_CHAR")), (4, ("RTN_CHAL", "RTN_CHAR"))] {
         let lists: Vec<String> = g(pos).split('/').map(|s| s.to_string()).collect();
@@ -1271,7 +1330,7 @@ fn is_missing(rec: &Rec, stdf: &str, v: &Val) -> bool {
 
 fn text_out(v: &Val) -> String {
     match v {
-        Val::C(b) => b.iter().map(|&c| c as char).collect(),
+        Val::C(b) => crate::record::latin1(b),
         _ => String::new(),
     }
 }
@@ -1626,16 +1685,32 @@ pub fn write(recs: &[Rec], order: Order, data: &[u8], rep: &mut Report) -> Vec<u
     out.chars().map(|c| c as u32 as u8).collect()
 }
 
+/// Whether ATDF can hold the record: ATDF has the STDF V4 records only.
+pub fn has_form(r: &Rec) -> bool {
+    r.def.is_some_and(|d| d.since == crate::layout::Since::V4) && !r.fields.is_empty()
+}
+
+/// Report a record that is left out of an ATDF file because ATDF cannot hold it.
+pub(crate) fn no_form(r: &Rec, rep: &mut Report) {
+    rep.add(Severity::Error, Some(r.at), &r.name(), None, "ATDF p.2-2", "record type has no ATDF form", Action::Dropped, None);
+    rep.records_dropped += 1;
+    rep.records_written = rep.records_written.saturating_sub(1);
+}
+
 fn write_one(r: &Rec, out: &mut String, rep: &mut Report) {
-    let Some(d) = r.def else {
-        rep.add(Severity::Error, None, &r.name(), None, "ATDF p.2-2", "record type has no ATDF form", Action::Dropped, None);
+    let (Some(d), true) = (r.def, has_form(r)) else {
+        no_form(r, rep);
         return;
     };
-    if d.since != crate::layout::Since::V4 || r.fields.is_empty() {
-        rep.add(Severity::Error, None, d.name, None, "ATDF p.2-2", "record type has no ATDF form", Action::Dropped, None);
-        return;
+    let mut f = rec_to_fields(r);
+    // ATDF has no way to write the field separator or a line break inside a field: each becomes a space.
+    for (i, x) in f.iter_mut().enumerate() {
+        if x.contains(['|', '\n', '\r']) {
+            let was = std::mem::take(x);
+            *x = was.replace(['|', '\n', '\r'], " ");
+            rep.add(Severity::Warning, None, d.name, None, "ATDF p.1-4", format!("field {} holds {:?}; an ATDF field cannot hold \"|\" or a line break", i + 1, was), Action::Corrected, Some(format!("written as {:?}", x)));
+        }
     }
-    let f = rec_to_fields(r);
     out.push_str(d.name);
     out.push(':');
     out.push_str(&f.join("|"));

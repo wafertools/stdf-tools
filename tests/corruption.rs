@@ -304,3 +304,84 @@ fn a_wide_parallel_touchdown_is_still_folded() {
     let held: usize = on.groups.iter().map(|g| g.len()).sum();
     assert!(held < 1000, "{held} records held: the touchdown was not folded");
 }
+
+/// A custom record (REC_TYP 200 and up) with eight bytes of data.
+fn custom(e: E) -> Vec<u8> {
+    common::rec(e, 200, 1, &[0, 1, 2, 3, 4, 5, 6, 7])
+}
+
+/// Repair with folding on and off; both must give the same file.
+fn both_ways(label: &str, d: &[u8]) -> stdf_tools::Outcome {
+    let on = repair_bytes("t", d, Some(Format::Stdf), &opts());
+    let off = repair_bytes("t", d, Some(Format::Stdf), &Options { fold_runs: false, ..opts() });
+    assert_eq!(on.pieces, off.pieces, "{label}: folding changed the output");
+    on
+}
+
+/// Custom records in a row, any number of them, are records like any other: a valid file that holds them is clean and
+/// written back as it is.
+#[test]
+fn runs_of_custom_records_are_kept() {
+    for e in [E::Le, E::Be] {
+        for k in [1, 2, 3, 10] {
+            let mut d = Vec::new();
+            for r in valid_records(e) {
+                let prr = r[2] == 5 && r[3] == 20;
+                d.extend(r);
+                if prr {
+                    for _ in 0..k {
+                        d.extend(custom(e));
+                    }
+                }
+            }
+            let out = both_ways(&format!("{k} in a row"), &d);
+            let errors: Vec<_> = out.report.issues.iter().filter(|i| i.severity != Severity::Info).collect();
+            assert!(errors.is_empty(), "{k} in a row: {errors:#?}");
+            assert_eq!(out.pieces[0], d, "{k} in a row: the file must be written back as it is");
+        }
+    }
+}
+
+/// Bytes that are not a record, in a file with a custom record between every two records: the bytes are reported once,
+/// and every part is kept.
+#[test]
+fn junk_before_custom_records_loses_no_part() {
+    for e in [E::Le, E::Be] {
+        let recs = valid_records(e);
+        let parts = recs.iter().filter(|r| r[2] == 5 && r[3] == 20).count();
+        let mut d = Vec::new();
+        for (i, r) in recs.into_iter().enumerate() {
+            d.extend(r);
+            if i == 1 {
+                d.extend([0x5a; 7]);
+            }
+            d.extend(custom(e));
+        }
+        let out = both_ways("junk", &d);
+        let junk: Vec<_> = out.report.issues.iter().filter(|i| i.problem.contains("not a record")).collect();
+        assert_eq!(junk.len(), 1, "{:#?}", out.report.issues);
+        let prrs = stdf_tools::repair_bytes("t", &out.pieces[0], Some(Format::Stdf), &Options { to: Some(Format::Atdf), ..opts() });
+        let text = String::from_utf8(prrs.pieces[0].clone()).unwrap();
+        assert_eq!(text.lines().filter(|l| l.starts_with("PRR:")).count(), parts);
+        assert_idempotent("junk", &d);
+    }
+}
+
+/// A test result between two parts belongs to neither. It is reported and left where it is.
+#[test]
+fn results_between_two_parts_are_reported() {
+    for e in [E::Le, E::Be] {
+        let recs = valid_records(e);
+        let ptr = recs.iter().find(|r| r[2] == 15 && r[3] == 10).unwrap().clone();
+        let first_prr = recs.iter().position(|r| r[2] == 5 && r[3] == 20).unwrap();
+        let mut v = recs.clone();
+        v.insert(first_prr + 1, ptr);
+        let d = v.concat();
+        let out = both_ways("between", &d);
+        let said: Vec<_> = out.report.issues.iter().filter(|i| i.problem.contains("between two parts")).collect();
+        assert_eq!(said.len(), 1, "{:#?}", out.report.issues);
+        assert_eq!(said[0].action, stdf_tools::report::Action::Kept);
+        assert_eq!(out.pieces[0], d, "the record is left where it is");
+        assert_idempotent("between", &d);
+    }
+}

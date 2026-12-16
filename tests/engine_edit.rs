@@ -105,3 +105,52 @@ fn search_by_record_type_and_text() {
     assert!(r.found_json(0, 0, 50, false).contains("\"total\":0"));
     assert_eq!(found(&mut r, "", "zzz").0, 1);
 }
+
+/// The ATDF line of each PTR in a piece.
+fn ptr_lines(r: &Repaired) -> Vec<String> {
+    String::from_utf8(r.piece(0)).unwrap().lines().filter(|l| l.starts_with("PTR:")).map(String::from).collect()
+}
+
+/// After a conversion to ATDF, the records the page shows are the records of the file: an edit reaches the record
+/// that was chosen, also when the input held a record ATDF cannot hold.
+#[test]
+fn edits_reach_the_chosen_record_after_a_conversion_to_atdf() {
+    let e = common::E::Le;
+    let mut v = common::valid_records(e);
+    let at = v.iter().position(|r| r[2] == 5 && r[3] == 10).unwrap();
+    v.insert(at, common::rec(e, 180, 1, &[1, 2, 3]));
+    let mut r = repair("t.stdf", std::sync::Arc::new(v.concat()), "auto", "atdf", true, false, false, false, false, 0);
+    assert!(!recs(&r, false).0.contains("180.1"), "the record left out of the file is not shown");
+    let ptrs = ptr_index(&r);
+    r.apply_edits(0, &format!("{}\tset\tTEST_TXT\tchosen", ptrs[0]), true, false, false, false, false, 0).unwrap();
+    let lines = ptr_lines(&r);
+    assert!(lines[0].contains("|chosen|"), "{lines:?}");
+    assert_eq!(lines.iter().filter(|l| l.contains("|chosen|")).count(), 1, "{lines:?}");
+    // ATDF separates its fields with "|", so a value cannot hold one.
+    assert!(r.apply_edits(0, &format!("{}\tset\tTEST_TXT\ta|b", ptrs[1]), true, false, false, false, false, 0).is_err());
+}
+
+/// A limit given to a PTR that has no OPT_FLAG is a limit in the file: the flag is written with the limit marked valid
+/// and present.
+#[test]
+fn a_limit_given_where_the_record_has_no_flag_is_kept() {
+    let e = common::E::Le;
+    let mut v = common::valid_records(e);
+    let i = v.iter().position(|r| r[2] == 15 && r[3] == 10).unwrap();
+    v[i] = common::rec(e, 15, 10, &common::body(e, |w| {
+        w.u4(100);
+        w.u1(1);
+        w.u1(1);
+        w.u1(0);
+        w.u1(0);
+        w.r4(1.5);
+        w.cn("short");
+    }));
+    let mut r = repair("t.stdf", std::sync::Arc::new(v.concat()), "auto", "keep", true, false, false, false, false, 0);
+    let ptr = ptr_index(&r)[0];
+    r.apply_edits(0, &format!("{ptr}\tset\tLO_LIMIT\t0.5"), true, false, false, false, false, 0).unwrap();
+    let to_atdf = stdf_tools::check::Options { to: Some(stdf_tools::Format::Atdf), audit_time: None, ..Default::default() };
+    let text = String::from_utf8(stdf_tools::repair_bytes("t.stdf", &r.piece(0), None, &to_atdf).pieces[0].clone()).unwrap();
+    let line = text.lines().find(|l| l.contains("|short")).unwrap();
+    assert_eq!(line.split('|').nth(10), Some("0.5"), "{line}");
+}

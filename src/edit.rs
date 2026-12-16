@@ -391,8 +391,20 @@ pub fn change_field(rec: &mut Rec, field: &str, change: &Change) -> Result<(Stri
     // A flag marks a value invalid: a value that was just given is valid, and one made missing is not.
     if f.miss == Miss::Bit || change == &Change::Missing {
         if let Some((flag, bit)) = flag_bit(rec.kind(), field) {
-            if let Some(b) = rec.get(flag).and_then(|v| v.as_u()) {
-                let b = if change == &Change::Missing { b | (1 << bit) } else { b & !(1 << bit) };
+            // A flag field the record leaves out marks every value it covers missing; giving one value writes the
+            // flag with only that value's bit cleared.
+            let had = rec.get(flag).and_then(|v| v.as_u());
+            if had.is_some() || change != &Change::Missing {
+                let b = had.unwrap_or(0xFF);
+                let mut b = if change == &Change::Missing { b | (1 << bit) } else { b & !(1 << bit) };
+                // PTR and MPR also say "no low (high) limit" in bit 6 (7): a limit that is given is there.
+                if change != &Change::Missing && matches!(rec.kind(), "PTR" | "MPR") {
+                    match field {
+                        "LO_LIMIT" => b &= !0x40,
+                        "HI_LIMIT" => b &= !0x80,
+                        _ => {}
+                    }
+                }
                 rec.set(flag, Val::B(vec![b as u8]));
             }
         }
@@ -442,7 +454,16 @@ pub fn values(piece: &[u8], format: Format, order: Order, index: usize) -> Optio
 /// Check one change against the record it would apply to, without changing anything. Returns the value as it will show.
 pub fn validate(piece: &[u8], format: Format, order: Order, index: usize, field: &str, change: &Change) -> Result<String, String> {
     let mut rec = record_at(piece, format, order, index).ok_or(format!("record {} does not exist", index + 1))?;
-    change_field(&mut rec, field, change).map(|(_, new)| new)
+    change_in(&mut rec, field, change, format).map(|(_, new)| new)
+}
+
+/// `change_field` for a record of a file in `format`. ATDF separates fields with `|`, so its text cannot hold one.
+fn change_in(rec: &mut Rec, field: &str, change: &Change, format: Format) -> Result<(String, String), String> {
+    let out = change_field(rec, field, change)?;
+    if format == Format::Atdf && matches!(rec.get(field), Some(Val::C(b)) if b.contains(&b'|')) {
+        return Err("an ATDF file cannot hold \"|\" in a field, because it separates the fields".into());
+    }
+    Ok(out)
 }
 
 /// What to do with one record while a file is patched.
@@ -467,15 +488,21 @@ pub(crate) struct Session<'a> {
     /// Positions whose new place in the file is wanted.
     carry: HashSet<usize>,
     moved: HashMap<usize, u64>,
+    format: Format,
 }
 
 impl<'a> Session<'a> {
-    fn new(edits: &'a [Edit], carry: &[usize]) -> Self {
+    /// An edit that cannot be written.
+    fn refuse(&mut self, index: usize, message: String) {
+        self.errors.push(EditError { index, field: String::new(), message });
+    }
+
+    fn new(edits: &'a [Edit], carry: &[usize], format: Format) -> Self {
         let mut by_rec: BTreeMap<usize, Vec<&Edit>> = BTreeMap::new();
         for e in edits {
             by_rec.entry(e.index).or_default().push(e);
         }
-        Session { by_rec, errors: Vec::new(), notes: Vec::new(), kept: 0, seen: 0, carry: carry.iter().copied().collect(), moved: HashMap::new() }
+        Session { by_rec, errors: Vec::new(), notes: Vec::new(), kept: 0, seen: 0, carry: carry.iter().copied().collect(), moved: HashMap::new(), format }
     }
 
     /// Decide what happens to the record at `index`. `read` decodes it, and is only called for a record that has edits.
@@ -493,7 +520,7 @@ impl<'a> Session<'a> {
         }
         let before = self.notes.len();
         for e in list {
-            match change_field(&mut rec, &e.field, &e.change) {
+            match change_in(&mut rec, &e.field, &e.change, self.format) {
                 Ok((old, new)) if old == new => {
                     let _ = (old, new);
                 }
@@ -546,7 +573,7 @@ pub fn patch(piece: &[u8], format: Format, order: Order, edits: &[Edit]) -> Resu
 
 /// As `patch`, and also says where the records at the positions in `carry` ended up.
 pub fn patch_carry(piece: &[u8], format: Format, order: Order, edits: &[Edit], carry: &[usize]) -> Result<Patched, Vec<EditError>> {
-    let mut sess = Session::new(edits, carry);
+    let mut sess = Session::new(edits, carry, format);
     let mut out: Vec<u8> = Vec::with_capacity(piece.len());
     match format {
         Format::Stdf => {
@@ -567,7 +594,9 @@ pub fn patch_carry(piece: &[u8], format: Format, order: Order, edits: &[Edit], c
                     Step::Replace(rec) => {
                         sess.wrote(index, out.len() as u64);
                         sess.place(made, out.len() as u64);
-                        stdf::push_record(&mut out, &rec, order);
+                        if let Err(n) = stdf::push_record(&mut out, &rec, order) {
+                            sess.refuse(index, format!("the record would be {n} bytes; an STDF record holds at most {}", stdf::MAX_BODY));
+                        }
                     }
                 }
                 pos = end;

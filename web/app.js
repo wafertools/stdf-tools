@@ -911,7 +911,7 @@ function repairView(entry) {
   const unknown = (info.files || []).some((f) => Object.keys(f.record_counts).some((k) => /^\d+\.\d+$/.test(k) && k.split('.')[0] < 200));
   const missing = [...new Set((info.files || []).flatMap((f) => f.usual_missing || []).filter((u) => u.can_add).map((u) => u.record))];
   const options = el('details', { class: 'options-box' }, el('summary', {}, 'Repair options'),
-    check('synthesise', 'Add records the file is missing (FAR, MIR, PIR, PRR, WIR, WRR, PCR, MRR)'),
+    check('synthesise', 'Add records the file is missing (MIR, PIR, PRR, WIR, WRR, PCR, MRR). A missing FAR is always added.'),
     ...(o.dropUnclosed || unclosed ? [check('dropUnclosed', 'Remove parts that never finished, instead of closing them')] : []),
     ...(o.dropUnknown || unknown ? [check('dropUnknown', 'Remove records with unknown types')] : []),
     ...(o.addSummaries || missing.length ? [check('addSummaries', `Add ${listing(missing.length ? missing : ['HBR', 'SBR', 'TSR'])} records, counted from the parts and results`)] : []),

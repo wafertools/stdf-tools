@@ -121,13 +121,22 @@ With several inputs the exit code is the highest of them. `--dry-run` reports wi
     --to FMT          convert to stdf | atdf
     --dry-run         report only
     --no-atr          do not add an audit trail record
-    --no-synthesise   do not create missing records
+    --no-synthesise   do not create missing records (a missing FAR is always added: the file cannot be read without it)
     --drop-unknown    drop record types the spec does not define
     --drop-unclosed-parts  drop a part that has no PRR, instead of closing it with a placeholder PRR
     --add-summaries   add HBR, SBR and TSR records, counted from the parts and results, when the file has none
 -j, --jobs N          files repaired at the same time
 -q, --quiet           one line per file
 ```
+
+With several inputs, each repaired file goes into the `-o` folder under its input's name; `--report` and `--json` folders
+are made if they do not exist. Two inputs with the same name (from two folders, say) are written as `NAME.ext` and
+`NAME_2.ext`, and their reports, split files and tables are named the same way. With `--to`, the file takes the extension
+of its new format.
+
+ATDF holds only the STDF V4 records, and its text cannot hold `|` or a line break inside a field. Converting to ATDF
+leaves out the other records, writes such a character as a space, and the report lists each case. An STDF record holds at
+most 65,535 bytes: a longer record from ATDF is left out and reported, never written cut short.
 
 Input may be gzip or bzip2 compressed (recognised from content), or a zip archive. Each STDF or ATDF file inside an archive
 (`.stdf`, `.std`, `.atdf`, `.atd`, also ending in `.gz` or `.bz2`) is its own input to every command, as tsmap opens a zip as a batch.
@@ -223,7 +232,8 @@ for the parts it holds.
   maps, and no wafer may be in two of them. Otherwise nothing is written and each reason is printed. A different sublot, node
   or tester is reported and the first file's is used. Wafers are kept in the order the inputs are given.
 - **Inputs:** zip archives and compressed files work as for the other commands. Several STDF and ATDF files may be mixed;
-  the output is in the first file's format unless `--to` says otherwise.
+  the output is in the first file's format and byte order unless `--to` says otherwise. Records from a file in the other
+  byte order are converted.
 
 On the web page, Split is on each file's **Export** tab, and **Merge…** is above the file list.
 
