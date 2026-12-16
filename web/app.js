@@ -1,5 +1,6 @@
 import { zip } from './zip.js';
 import { initTheme } from './theme.js';
+import { createEngine, pathFile } from './engine.js';
 
 const $ = (id) => document.getElementById(id);
 initTheme($('theme'));
@@ -7,7 +8,7 @@ const GB = 1024 ** 3;
 // Set when the page runs inside the desktop app (src-tauri). There, `confirm` answers with a promise and a download
 // link does nothing, so every `confirm` is awaited and saving goes through the app's own dialog.
 const desktop = window.__TAURI__;
-const worker = new Worker('./worker.js', { type: 'module' });
+const worker = createEngine(desktop);
 let nextReq = 1;
 const waiting = new Map();
 // Every loaded file: { id, file, info (the Inspect summary), text, res (the repaired file, once made), opts, ... }
@@ -88,13 +89,22 @@ function tabset(label, names, active, idBase, onOpen) {
 
 // ---- start screen ----------------------------------------------------------------------------------------------
 const drop = $('drop');
-drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('pick').click(); } });
-drop.addEventListener('click', (e) => { if (e.target !== $('pick')) { e.preventDefault(); $('pick').click(); } });
+drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(); } });
+drop.addEventListener('click', (e) => { if (e.target !== $('pick')) { e.preventDefault(); choose(); } });
 for (const t of ['dragenter', 'dragover']) drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add('over'); });
 for (const t of ['dragleave', 'drop']) drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove('over'); });
 drop.addEventListener('drop', (e) => load([...e.dataTransfer.files]));
+// The desktop app chooses files through the system's dialog and is told the paths of files dropped on it, so their
+// bytes never pass through the page.
+async function choose() {
+  if (!desktop) return $('pick').click();
+  load((await desktop.core.invoke('pick_files')).map((f) => pathFile(desktop, f)));
+}
+desktop?.event.listen('files-dropped', (e) => { drop.classList.remove('over'); load(e.payload.map((f) => pathFile(desktop, f))); });
+desktop?.event.listen('tauri://drag-enter', () => drop.classList.add('over'));
+desktop?.event.listen('tauri://drag-leave', () => drop.classList.remove('over'));
 $('pick').addEventListener('change', (e) => { const list = [...e.target.files]; e.target.value = ''; load(list); });
-$('add').addEventListener('click', () => $('pick').click());
+$('add').addEventListener('click', choose);
 $('again').addEventListener('click', async () => {
   if ([...files.values()].some((x) => x.res?.edited) && !(await confirm('Some files have edits that are not saved. Start again and lose them?'))) return;
   for (const id of files.keys()) worker.postMessage({ type: 'free', id });
@@ -115,8 +125,8 @@ async function openArchives(list) {
     if (!zipped) { out.push(f); continue; }
     try {
       busy(`Opening ${f.name}…`);
-      const buf = await f.arrayBuffer();
-      const m = await ask({ type: 'unzip', buf }, [buf]);
+      const buf = f.path ? undefined : await f.arrayBuffer();
+      const m = await ask({ type: 'unzip', path: f.path, buf }, buf && [buf]);
       for (const x of m.files) out.push(new File([x.buf], x.name));
       if (!m.files.length) notes.push(`${f.name}: no STDF or ATDF files in the archive.`);
       else if (m.skipped) notes.push(`${f.name}: ${plural(m.skipped, 'other file')} in the archive left out.`);
@@ -141,7 +151,8 @@ async function load(picked) {
     if (!list.length && $('start').hidden) alert(warn.textContent);
   }
   if (!list.length) return;
-  const tooBig = list.find((f) => f.size > 3 * GB);
+  // The limits on size are the browser tab's; the desktop app has the machine's memory.
+  const tooBig = desktop ? null : list.find((f) => f.size > 3 * GB);
   if (tooBig) {
     warn.textContent = `${tooBig.name} is ${size(tooBig.size)}. A browser tab can use at most 4 GB of memory, so files over 3 GB cannot be opened here. Use the command-line tool for this file.`;
     warn.hidden = false;
@@ -150,7 +161,7 @@ async function load(picked) {
   }
   const held = [...files.values()].reduce((a, x) => a + x.file.size, 0);
   const total = list.reduce((a, f) => a + f.size, 0) + held;
-  if (total > GB && !(await confirm(`The files are ${size(total)} in total. The browser needs about the same amount of memory again to work on them, and may stop if the files are badly damaged. Continue?`))) return;
+  if (!desktop && total > GB && !(await confirm(`The files are ${size(total)} in total. The browser needs about the same amount of memory again to work on them, and may stop if the files are badly damaged. Continue?`))) return;
 
   const first = !files.size;
   $('start').hidden = true;
@@ -167,8 +178,9 @@ async function load(picked) {
     $('files-note').textContent = `Reading ${++n} of ${added.length}…`;
     say($('files-note').textContent);
     try {
-      const buf = await entry.file.arrayBuffer();
-      const m = await ask({ type: 'load', id: entry.id, name: entry.file.name, buf }, [buf]);
+      const { path } = entry.file;
+      const buf = path ? undefined : await entry.file.arrayBuffer();
+      const m = await ask({ type: 'load', id: entry.id, name: entry.file.name, path, buf }, buf && [buf]);
       entry.info = m.info;
       entry.text = m.text;
     } catch (err) {
@@ -242,6 +254,15 @@ $('zip').addEventListener('click', async () => {
   save(zip(out), 'stdf-tools-results.zip');
 });
 
+// Save a file the engine holds. The desktop app writes it straight from the engine, without passing it through the page.
+async function download(request, name, type = '') {
+  if (desktop) {
+    await ask({ ...request, saveAs: name }).catch((err) => alert(`${name} was not saved: ${err.message}`));
+    return;
+  }
+  const { bytes } = await ask(request);
+  save(new Blob([bytes], { type }), name);
+}
 function stem(name) { return name.replace(/\.(gz|bz2)$/i, '').replace(/\.(stdf|atdf|std|atd)$/i, ''); }
 function outName(name, res, p) {
   const n = stem(name);
@@ -523,8 +544,7 @@ async function exportView(entry, panel, live) {
 }
 
 async function downloadCsv(entry, tableName) {
-  const { bytes } = await ask({ type: 'export-bytes', id: entry.id, table: tableName });
-  save(new Blob([bytes], { type: 'text/csv' }), `${stem(entry.file.name)}.${tableName}.csv`);
+  await download({ type: 'export-bytes', id: entry.id, table: tableName }, `${stem(entry.file.name)}.${tableName}.csv`, 'text/csv');
 }
 
 async function downloadZip(entry, tabs) {
@@ -542,8 +562,7 @@ const COMBINE_LIMIT = GB; // files held for splitting or merging together; above
 function madeTable(key, made, caption) {
   const rows = made.files.map((f, i) => [f.name, num(f.parts), num(f.wafers), size(f.size),
     el('button', { type: 'button', class: 'small', 'aria-label': `Download ${f.name}`, onclick: async () => {
-      const { bytes } = await ask({ type: 'made-bytes', key, i });
-      save(new Blob([bytes]), f.name);
+      await download({ type: 'made-bytes', key, i }, f.name);
     } }, 'Download')]);
   return table(caption, ['File', 'Parts', 'Wafers', 'Size', ''], rows, [1, 2, 3]);
 }
@@ -788,8 +807,7 @@ function repairResult(entry) {
         const what = left.length === 1 ? 'one value that breaks' : `${left.length} values that break`;
         if (!(await confirm(`This file still has ${what} the specification:\n\n${list}${more}\n\nThe tool could not repair these, because the specification does not say what the right value is. Download the file anyway?`))) return;
       }
-      const { bytes } = await ask({ type: 'piece', id, piece: p });
-      save(new Blob([bytes]), outName(file.name, res, p));
+      await download({ type: 'piece', id, piece: p }, outName(file.name, res, p));
     } }, res.pieces > 1 ? `Download file ${p + 1}` : 'Download repaired file'));
   }
   actions.append(el('button', { type: 'button', onclick: async () => {

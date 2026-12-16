@@ -1,8 +1,7 @@
-//! The browser layer: marks and issue links survive a series of edits. Run with `--features wasm`.
-#![cfg(feature = "wasm")]
+//! The engine behind the page: marks and issue links survive a series of edits.
 
 mod common;
-use stdf_tools::wasm::{repair, Repaired};
+use stdf_tools::engine::{repair, Repaired};
 
 fn recs(r: &Repaired, edit: bool) -> serde_like::Json {
     serde_like::Json(r.records_json(0, 0, 1000, edit))
@@ -24,7 +23,7 @@ fn start() -> Repaired {
     let mut v = common::valid_records(common::E::Le);
     let ptr = v.iter_mut().find(|r| r[2] == 15 && r[3] == 10).unwrap();
     ptr[4 + 8..4 + 12].copy_from_slice(&[0, 0, 0xC0, 0x7F]);
-    repair("t.stdf", &v.concat(), "auto", "keep", true, false, false, false, 0)
+    repair("t.stdf", std::sync::Arc::new(v.concat()), "auto", "keep", true, false, false, false, false, 0)
 }
 
 fn ptr_index(r: &Repaired) -> Vec<usize> {
@@ -39,7 +38,7 @@ fn every_edit_keeps_its_mark_and_the_tools_marks_stay() {
     assert!(orange > 0, "the repair should have marked a record it wrote");
     let ptrs = ptr_index(&r);
     let (opts, now) = ((true, false, false, false), 0);
-    let apply = |r: &mut Repaired, line: String| r.apply_edits(0, &line, opts.0, opts.1, opts.2, opts.3, now).unwrap();
+    let apply = |r: &mut Repaired, line: String| r.apply_edits(0, &line, opts.0, opts.1, opts.2, false, opts.3, now).unwrap();
     apply(&mut r, format!("{}\tset\tRESULT\t2.5", ptrs[1]));
     apply(&mut r, format!("{}\tset\tRESULT\t3.5", ptrs[2]));
     apply(&mut r, format!("{}\tset\tTEST_TXT\tsecond", ptrs[2]));
@@ -61,7 +60,7 @@ fn issues_link_to_their_records_and_the_links_survive_edits() {
     let linked = |r: &Repaired| r.report_json().matches("\"index\":").count();
     let before = linked(&r);
     let ptrs = ptr_index(&r);
-    r.apply_edits(0, &format!("{}\tset\tRESULT\t9", ptrs[0]), true, false, false, false, 0).unwrap();
+    r.apply_edits(0, &format!("{}\tset\tRESULT\t9", ptrs[0]), true, false, false, false, false, 0).unwrap();
     let after = linked(&r);
     // The edit adds one issue with a link; every earlier link is kept.
     assert!(after > before, "{before} -> {after}");
@@ -102,7 +101,7 @@ fn search_by_record_type_and_text() {
     // An edit clears the search, so a stale list is never shown.
     let _ = found(&mut r, "PTR", "");
     let ptr = ptr_index(&r)[0];
-    r.apply_edits(0, &format!("{ptr}\tset\tTEST_TXT\tzzz"), true, false, false, false, 0).unwrap();
+    r.apply_edits(0, &format!("{ptr}\tset\tTEST_TXT\tzzz"), true, false, false, false, false, 0).unwrap();
     assert!(r.found_json(0, 0, 50, false).contains("\"total\":0"));
     assert_eq!(found(&mut r, "", "zzz").0, 1);
 }

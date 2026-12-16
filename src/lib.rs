@@ -6,6 +6,8 @@ pub mod atdf;
 pub mod check;
 pub mod combine;
 pub mod edit;
+pub mod engine;
+pub mod session;
 pub mod archive;
 pub mod export;
 pub mod flags;

@@ -18,7 +18,7 @@ The audit trail record that the tool normally adds to a changed file (`--no-atr`
 ## How to run one
 
 ```bash
-cd ~/projects/wafertools/stdf-repair && cargo build --release && ~/.cache/cargo-target/release/stdf-tools examples/input/drop_MIR.stdf -o /tmp/fixed.stdf
+cd ~/projects/wafertools/stdf-tools && cargo build --release && ~/.cache/cargo-target/release/stdf-tools examples/input/drop_MIR.stdf -o /tmp/fixed.stdf
 ```
 
 The exit code is 0 for a clean file, 1 for a repaired file and 2 when nothing could be recovered.

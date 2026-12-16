@@ -344,22 +344,62 @@ test('a valid file lists the usual records it lacks, and they can be added', asy
 
 test('in the desktop app, saving goes through the app and confirms are awaited', async () => {
   const { page, problems } = await fresh();
-  // Stand in for the app: record what is saved, and answer `confirm` with a promise as the app's dialog plugin does.
-  await page.addInitScript(() => {
+  // Stand in for the app. `engine` takes the same framed bytes as the native command and answers them with the
+  // WebAssembly build of the same session, so the page's side of the channel is tested as the app uses it.
+  const file = readFileSync(join(inputs, 'valid.stdf'));
+  const second = readFileSync(join(inputs, 'drop_PCR.stdf'));
+  await page.addInitScript((disk) => {
     window.savedCalls = [];
+    const listeners = {};
+    window.dropOnWindow = (path) => listeners['files-dropped']({ payload: [{ path, name: path.split('/').pop(), size: disk[path].length }] });
+    let session;
+    const engine = async (body) => {
+      session ??= import('./pkg/stdf_tools.js').then(async (m) => { await m.default(); return new m.Engine(); });
+      const n = new DataView(body.buffer).getUint32(0, true);
+      const request = JSON.parse(new TextDecoder().decode(body.subarray(4, 4 + n)));
+      const data = request.path ? new Uint8Array(disk[request.path]) : body.slice(4 + n);
+      const answer = (await session).handle(JSON.stringify(request), data);
+      const json = new TextEncoder().encode(answer.json());
+      let blobs = Array.from({ length: answer.count() }, (_, i) => answer.take(i));
+      if (request.saveAs) { blobs.forEach((b) => window.savedCalls.push(['engine', request.saveAs, b.length])); blobs = []; }
+      const out = new Uint8Array(4 + json.length + blobs.reduce((t, b) => t + 4 + b.length, 0));
+      const view = new DataView(out.buffer);
+      let at = 0;
+      for (const part of [json, ...blobs]) { view.setUint32(at, part.length, true); out.set(part, at + 4); at += 4 + part.length; }
+      return out.buffer;
+    };
     window.__TAURI__ = {
-      core: { invoke: async (cmd, bytes, { headers }) => { window.savedCalls.push([cmd, decodeURIComponent(headers['x-file-name']), bytes.length]); } },
+      core: {
+        invoke: async (cmd, arg, options) => {
+          if (cmd === 'engine') return engine(arg);
+          if (cmd === 'pick_files') return [{ path: '/disk/valid.stdf', name: 'valid.stdf', size: disk['/disk/valid.stdf'].length }];
+          if (cmd === 'read_slice') return new Uint8Array(disk[arg.path].slice(arg.from, arg.to)).buffer;
+          window.savedCalls.push([cmd, decodeURIComponent(options.headers['x-file-name']), arg.length]);
+        },
+      },
+      event: { listen: async (name, f) => { listeners[name] = f; } },
       window: { getCurrentWindow: () => ({ onCloseRequested: async () => {} }) },
     };
     window.confirm = async () => false;
-  });
+  }, { '/disk/valid.stdf': [...file], '/disk/drop_PCR.stdf': [...second] });
   await page.reload();
-  await page.setInputFiles('#pick', join(inputs, 'valid.stdf'));
+  // Chosen in the app's dialog, and dropped on its window: both arrive as paths.
+  await page.locator('#drop').click();
   await page.getByRole('button', { name: 'Summary (text)' }).click();
   await page.waitForFunction(() => window.savedCalls.length === 1);
   const [cmd, name, length] = await page.evaluate(() => window.savedCalls[0]);
   assert.deepEqual([cmd, name], ['save_file', 'valid.summary.txt']);
   assert.ok(length > 0);
+  await page.evaluate(() => window.dropOnWindow('/disk/drop_PCR.stdf'));
+  await page.getByText('drop_PCR.stdf', { exact: true }).first().click();
+  await page.getByRole('heading', { name: 'drop_PCR.stdf' }).waitFor();
+  await page.getByRole('button', { name: /^Repair this file/ }).click();
+  // A file the engine holds is saved by the app, without coming through the page.
+  await page.getByRole('button', { name: /Download/ }).first().click();
+  await page.waitForFunction(() => window.savedCalls.length === 2);
+  const [from, saved, bytes] = await page.evaluate(() => window.savedCalls[1]);
+  assert.deepEqual([from, saved.endsWith('.stdf')], ['engine', true]);
+  assert.ok(bytes > second.length - 200);
   await page.close();
   assert.deepEqual(problems, []);
 });

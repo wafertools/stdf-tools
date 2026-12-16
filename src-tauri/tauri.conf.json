@@ -3,8 +3,6 @@
   "productName": "stdf-tools",
   "identifier": "com.wafertools.stdf-tools",
   "build": {
-    "beforeDevCommand": "npm run wasm",
-    "beforeBuildCommand": "npm run wasm",
     "frontendDist": "../web"
   },
   "app": {
@@ -17,7 +15,7 @@
         "height": 760,
         "minWidth": 640,
         "minHeight": 480,
-        "dragDropEnabled": false,
+        "dragDropEnabled": true,
         "zoomHotkeysEnabled": true
       }
     ],

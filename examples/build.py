@@ -127,7 +127,7 @@ def main():
     L.append("| `output/NAME.fixed.stdf.as.atdf.txt` | The repaired STDF file shown as ATDF text, so you can read it. |\n")
     L.append("The audit trail record that the tool normally adds to a changed file (`--no-atr` leaves it out) is left out here, so the outputs are the same every time.\n")
     L.append("## How to run one\n")
-    L.append("```bash\ncd ~/projects/wafertools/stdf-repair && cargo build --release && ~/.cache/cargo-target/release/stdf-tools examples/input/drop_MIR.stdf -o /tmp/fixed.stdf\n```\n")
+    L.append("```bash\ncd ~/projects/wafertools/stdf-tools && cargo build --release && ~/.cache/cargo-target/release/stdf-tools examples/input/drop_MIR.stdf -o /tmp/fixed.stdf\n```\n")
     L.append("The exit code is 0 for a clean file, 1 for a repaired file and 2 when nothing could be recovered.\n")
     L.append("## Reading a report\n")
     L.append("Each line of the table is one defect: where it is (byte offset in an STDF file, line number in an ATDF file), the record and field, the section of the specification that defines the rule, what was wrong, and what the tool did.\n")

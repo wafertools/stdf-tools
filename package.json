@@ -1,9 +1,8 @@
 {
   "name": "stdf-tools-desktop",
   "private": true,
-  "description": "Builds the stdf-tools desktop app. The page and the engine need no npm packages.",
+  "description": "Builds the stdf-tools desktop app. The page needs no npm packages.",
   "scripts": {
-    "wasm": "wasm-pack build -t web --release --out-dir web/pkg --no-default-features --features wasm",
     "dev": "tauri dev",
     "build": "tauri build"
   },

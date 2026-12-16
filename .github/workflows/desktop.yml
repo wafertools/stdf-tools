@@ -22,15 +22,13 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown,${{ matrix.target }}
+          targets: ${{ matrix.target }}
       - uses: actions/setup-node@v5
         with:
           node-version: 22
       - name: Install system libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf libgtk-3-dev
-      - name: Install wasm-pack
-        run: cargo install wasm-pack --locked
       - run: npm ci
       - run: npx tauri build --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v5
