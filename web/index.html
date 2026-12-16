@@ -28,7 +28,7 @@
   <span class="tag">STDF V4 and V4-2007, ATDF</span>
   <span class="grow"></span>
   <span class="private">Your files stay on this computer.</span>
-  <label>Colour theme <select id="theme"></select></label>
+  <span class="theme"><span class="lbl" aria-hidden="true">Colour theme</span> <select id="theme" aria-label="Colour theme"></select></span>
   <span class="menu-anchor"><button id="help" type="button">Help</button></span>
 </header>
 
@@ -41,13 +41,7 @@
   <div id="warn" class="notice" hidden></div>
   <section class="can" aria-labelledby="can-h">
     <h2 id="can-h">What you can do</h2>
-    <ul>
-      <li><b>Inspect</b> a file: what it holds, and whether it is sound.</li>
-      <li><b>Repair</b> a damaged or incomplete file, with a report that names the specification section for every change.</li>
-      <li><b>Convert</b> between STDF and ATDF.</li>
-      <li><b>Export</b> parts, results, bins, wafers and lots as CSV tables.</li>
-      <li><b>Split</b> a lot into one file for each wafer, or <b>merge</b> the files of one lot into one.</li>
-    </ul>
+    <p>Check a file, repair it, convert between STDF and ATDF, export CSV tables, split a lot by wafer or merge the files of one lot.</p>
     <p class="hint">Every repair follows the STDF or ATDF specification. A value the specification cannot express is written as a
     marked placeholder, never as a measurement.</p>
   </section>
@@ -61,8 +55,9 @@
     <div class="side-actions">
       <button id="add" type="button">Add files</button>
       <button id="merge-open" type="button" disabled>Merge&hellip;</button>
+      <p id="merge-why" class="hint" hidden>Merge needs two or more readable files.</p>
       <button id="zip" type="button" hidden>Download all as zip</button>
-      <button id="again" type="button" class="bare">Start again</button>
+      <button id="again" type="button" class="bare">Remove all</button>
     </div>
   </aside>
   <section id="detail" aria-label="Selected file"></section>

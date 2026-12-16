@@ -73,25 +73,33 @@ for (const name of files) {
       // Health agrees with `stdf-tools inspect`.
       const want = JSON.parse(spawnSync(cli, ['inspect', '--json', path], { encoding: 'utf8' }).stdout);
       const badge = await page.locator('#detail .badge').first().innerText();
-      assert.equal(badge, HEALTH[want.exit_code]);
-      assert.equal(await page.locator('[role=tab][aria-selected=true]').innerText(), 'Inspect');
+      // A damaged file is repaired as it is opened.
+      const joined = want.exit_code !== 2 && want.files.length > 1;
+      // These hold a wrong value that the specification gives no replacement for.
+      const left = ['bad_FAR_cpu.stdf', 'bad_FAR_ver.stdf', 'bad_MODE_COD.stdf', 'bad_bin.stdf'].includes(name);
+      assert.equal(badge, joined ? `${want.files.length} files joined` : left ? 'Not fully repaired' : want.exit_code === 1 ? 'Repaired' : HEALTH[want.exit_code]);
+      assert.equal(await page.locator('[role=tab][aria-selected=true]').innerText(), 'Overview');
 
       if (want.exit_code === 2) {
-        assert.deepEqual(await page.locator('[role=tab]').allInnerTexts(), ['Inspect', 'Original']);
-        await page.getByRole('tab', { name: 'Original' }).click();
+        assert.deepEqual(await page.locator('[role=tab]').allInnerTexts(), ['Overview', 'Records', 'Report']);
+        await page.getByRole('tab', { name: 'Records' }).click();
         await page.locator('[role=tabpanel] pre').waitFor();
         return;
       }
-      assert.deepEqual(await page.locator('[role=tab]').allInnerTexts(), ['Inspect', 'Repair', 'Records', 'Export', 'Split', 'Original']);
+      assert.deepEqual(await page.locator('[role=tab]').allInnerTexts(), ['Overview', 'Problems', 'Records', 'Export', 'Report']);
 
-      // Repair with the audit record off, so the bytes can be compared with the program's.
-      await page.getByRole('tab', { name: 'Repair' }).click();
+      // Repair with the audit record off, so the bytes can be compared with the program's. A clean file is left as it
+      // is until something asks for it, so there the option is set and the file is downloaded from Export.
+      await page.getByRole('tab', { name: 'Problems' }).click();
+      await page.getByText('Repair options').click();
       await page.getByLabel('Add an audit record (ATR) when the file changes').uncheck();
-      await page.getByRole('button', { name: 'Repair', exact: true }).click();
-      await page.locator('#detail h3', { hasText: 'Result' }).waitFor();
-      const first = page.getByRole('button', { name: /^Download (repaired )?file/ }).first();
-      const pieces = await page.getByRole('button', { name: /^Download (repaired )?file/ }).count();
-      if (pieces === 1) {
+      await page.getByRole('button', { name: /^Repair( this file| again)?$/ }).last().click();
+      await page.locator('.stale').waitFor({ state: 'hidden' });
+      await page.locator('#detail h3.result').waitFor();
+      await page.getByRole('tab', { name: 'Export' }).click();
+      const first = page.getByRole('button', { name: /^Download file/ });
+      await first.first().waitFor();
+      if ((await first.count()) === 1) {
         const [dl] = await Promise.all([page.waitForEvent('download'), first.click()]);
         const got = readFileSync(await dl.path());
         const out = join(work, name + '.out');
@@ -100,13 +108,14 @@ for (const name of files) {
         compared++;
       }
 
-      await page.getByRole('tab', { name: 'Records' }).click();
-      await page.locator('[role=tabpanel] .rec').first().waitFor();
+      // Joined files are downloaded together from the top, and are not offered for splitting.
+      if (joined) {
+        const [zipped] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: `Download ${want.files.length} files (zip)` }).click()]);
+        assert.ok(zipped.suggestedFilename().endsWith('.separated.zip'), zipped.suggestedFilename());
+        assert.equal(await page.getByRole('heading', { name: 'Split' }).count(), 0);
+      }
+
       // Export: every table the page makes equals the command-line program's file.
-      await page.getByRole('tab', { name: 'Export' }).click();
-      await page.getByLabel(/^\s*Results:/).check();
-      await page.getByRole('button', { name: 'Prepare tables' }).click();
-      await page.locator('#detail h3', { hasText: 'Tables' }).waitFor();
       const exp = join(work, name + '.tables');
       spawnSync(cli, ['export', path, '-o', exp], { encoding: 'utf8' });
       const base = name.replace(/\.(stdf|atdf)$/, '');
@@ -115,9 +124,20 @@ for (const name of files) {
         assert.ok(Buffer.compare(readFileSync(await dl.path()), readFileSync(join(exp, `${base}.${t}.csv`))) === 0, `${t}: the page and the program wrote different tables`);
         tablesCompared++;
       }
-      await page.getByRole('tab', { name: 'Original' }).click();
+      await page.getByRole('button', { name: 'Preview parts' }).click();
+      await page.locator('#detail h4', { hasText: 'First rows of parts' }).waitFor();
+      await page.getByRole('tab', { name: 'Records' }).click();
+      await page.locator('[role=tabpanel] .rec').first().waitFor();
+      await page.getByRole('button', { name: 'Original file' }).click();
       await page.locator('[role=tabpanel] pre').waitFor();
-      await page.getByRole('tab', { name: 'Inspect' }).click();
+      await page.getByRole('button', { name: 'Current file' }).click();
+      await page.getByRole('tab', { name: 'Report' }).click();
+      await page.locator('[role=tabpanel] pre', { hasText: /\S/ }).waitFor();
+      for (const choice of ['Repair report', 'JSON']) await page.getByRole('button', { name: choice }).click();
+      await page.locator('[role=tabpanel] pre', { hasText: '"' }).waitFor();
+      const [saved] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save file' }).click()]);
+      assert.ok(saved.suggestedFilename().endsWith('.report.json'), saved.suggestedFilename());
+      await page.getByRole('tab', { name: 'Overview' }).click();
       await page.locator('[role=tabpanel] .health').waitFor();
     } finally {
       await page.close();
@@ -130,16 +150,16 @@ test('tabs follow the keyboard pattern', async () => {
   const { page, problems } = await fresh();
   await page.setInputFiles('#pick', join(inputs, 'valid.stdf'));
   await page.locator('#detail h2').waitFor();
-  await page.getByRole('tab', { name: 'Inspect' }).focus();
+  await page.getByRole('tab', { name: 'Overview' }).focus();
   await page.keyboard.press('ArrowRight');
-  assert.equal(await page.locator('[role=tab][aria-selected=true]').innerText(), 'Repair');
-  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Repair');
+  assert.equal(await page.locator('[role=tab][aria-selected=true]').innerText(), 'Problems');
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Problems');
   await page.keyboard.press('End');
-  assert.equal(await page.locator('[role=tab][aria-selected=true]').innerText(), 'Original');
+  assert.equal(await page.locator('[role=tab][aria-selected=true]').innerText(), 'Report');
   await page.keyboard.press('Home');
-  assert.equal(await page.locator('[role=tab][aria-selected=true]').innerText(), 'Inspect');
+  assert.equal(await page.locator('[role=tab][aria-selected=true]').innerText(), 'Overview');
   // Only the selected tab is in the tab order.
-  assert.deepEqual(await page.locator('[role=tab]').evaluateAll((t) => t.map((x) => x.tabIndex)), [0, -1, -1, -1, -1, -1]);
+  assert.deepEqual(await page.locator('[role=tab]').evaluateAll((t) => t.map((x) => x.tabIndex)), [0, -1, -1, -1, -1]);
   await page.close();
   assert.deepEqual(problems, []);
 });
@@ -159,7 +179,7 @@ test('several files: add, switch, remove, start again', async () => {
   await page.getByRole('button', { name: 'Remove drop_PCR.stdf' }).click();
   assert.equal(await page.locator('#files li').count(), 1);
   assert.equal(await page.locator('#detail h2').innerText(), 'valid.stdf');
-  await page.getByRole('button', { name: 'Start again' }).click();
+  await page.getByRole('button', { name: 'Remove all' }).click();
   assert.equal(await page.locator('#start').isVisible(), true);
   await page.close();
   assert.deepEqual(problems, []);
@@ -198,10 +218,10 @@ test('split: each wafer is a complete file with the parts the command line finds
   const dir = mkdtempSync(join(tmpdir(), 'stdf-split-'));
   await upload(page, 'lot.stdf', lotFile('LOT9', [['W01', 10], ['W02', 7], ['W03', 12]]));
   await page.locator('#detail h2').waitFor();
-  await page.getByRole('tab', { name: 'Split' }).click();
-  await page.getByRole('button', { name: 'Split', exact: true }).click();
+  await page.getByRole('tab', { name: 'Export' }).click();
+  await page.getByRole('button', { name: 'Split by wafer' }).click();
   await page.getByRole('button', { name: 'Download LOT9_W03.stdf' }).waitFor();
-  assert.equal(await page.locator('[role=tabpanel] tbody tr').count(), 3);
+  assert.equal(await page.getByRole('table', { name: 'Files made by the split' }).locator('tbody tr').count(), 3);
   for (const [w, parts] of [['W01', 10], ['W02', 7], ['W03', 12]]) {
     const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: `Download LOT9_${w}.stdf` }).click()]);
     const path = join(dir, `LOT9_${w}.stdf`);
@@ -210,27 +230,22 @@ test('split: each wafer is a complete file with the parts the command line finds
     assert.equal(j.exit_code, 0, `${w} is clean`);
     assert.equal(j.files[0].parts, parts);
   }
-  const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download all (zip)' }).click()]);
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download all files (zip)' }).click()]);
   assert.ok(String(dl.suggestedFilename()).endsWith('.split.zip'));
-  // The head choice on a one-head file gives one file.
-  await page.getByRole('button', { name: 'Head' }).click();
-  await page.getByRole('button', { name: 'Split', exact: true }).click();
-  await page.getByRole('button', { name: 'Download LOT9_head1.stdf' }).waitFor();
-  assert.equal(await page.locator('[role=tabpanel] tbody tr').count(), 1);
+  // A choice that would make only one file is not offered.
+  assert.equal(await page.getByRole('button', { name: 'By head' }).count(), 0);
   await page.close();
   rmSync(dir, { recursive: true, force: true });
   assert.deepEqual(problems, []);
 });
 
-test('split: a file with no wafers says so', async () => {
+test('split: a file that would give one file says there is nothing to split', async () => {
   const { page, problems } = await fresh();
   await upload(page, 'plain.stdf', readFileSync(join(inputs, 'valid.stdf')));
   await page.locator('#detail h2').waitFor();
-  // valid.stdf has a wafer, so use the head split that always works, then check a wafer-less case through the CLI test; here the
-  // page must show a result or a clear message, never an empty panel.
-  await page.getByRole('tab', { name: 'Split' }).click();
-  await page.getByRole('button', { name: 'Split', exact: true }).click();
-  await page.locator('[role=tabpanel] table, [role=tabpanel] [role=alert]').first().waitFor();
+  await page.getByRole('tab', { name: 'Export' }).click();
+  await page.getByText('there is nothing to split').waitFor();
+  assert.equal(await page.getByRole('button', { name: /^Split/ }).count(), 0);
   await page.close();
   assert.deepEqual(problems, []);
 });
@@ -315,7 +330,7 @@ test('the colour theme is chosen, kept across a reload and applied before the pa
   await page.locator('#detail h2').waitFor();
   for (const t of await page.locator('#theme option').evaluateAll((os) => os.map((o) => o.value))) {
     await page.selectOption('#theme', t);
-    for (const tab of ['Inspect', 'Repair', 'Records', 'Export', 'Split', 'Original']) await page.getByRole('tab', { name: tab }).click();
+    for (const tab of ['Overview', 'Problems', 'Records', 'Export', 'Report']) await page.getByRole('tab', { name: tab }).click();
   }
   await page.close();
   assert.deepEqual(problems, []);
@@ -324,17 +339,17 @@ test('the colour theme is chosen, kept across a reload and applied before the pa
 test('a valid file lists the usual records it lacks, and they can be added', async () => {
   const { page, problems } = await fresh();
   await page.setInputFiles('#pick', join(inputs, 'drop_HBR.stdf'));
-  await page.getByRole('heading', { name: 'Usually present, missing here' }).waitFor();
+  await page.getByRole('heading', { name: 'Not in this file (optional)' }).waitFor();
   assert.equal(await page.locator('.health .badge, #detail .badge').first().innerText(), 'Clean');
   const items = await page.locator('ul.usual li').allInnerTexts();
   assert.ok(items.some((t) => t.includes('(HBR)') && t.includes('Can be added.')), items.join('|'));
   assert.ok(items.some((t) => t.includes('(SDR)') && !t.includes('Can be added.')), items.join('|'));
-  await page.getByRole('button', { name: 'Add the HBR and TSR' }).click();
-  await page.locator('#detail h3', { hasText: 'Result' }).waitFor();
-  assert.equal(await page.getByLabel(/Add summary records/).isChecked(), true);
-  assert.equal(await page.locator('#detail .badge', { hasText: 'Records added' }).count(), 1);
+  await page.getByRole('button', { name: 'Add HBR and TSR records' }).click();
+  await page.locator('#detail h3.result').waitFor();
+  assert.equal(await page.getByLabel(/records, counted from/).isChecked(), true);
+  assert.equal(await page.locator('#detail .filehead .badge').innerText(), 'Repaired');
   assert.ok((await page.locator('.notice.added').innerText()).includes('1 HBR and 1 TSR'));
-  assert.equal(await page.getByRole('button', { name: /^Repair/ }).count(), 0, 'no repair button while the result matches the options');
+  assert.equal(await page.getByRole('button', { name: /^Repair( this file| again)?$/ }).count(), 0, 'no repair button while the result matches the options');
   const rows = await page.locator('table.issues tbody tr').allInnerTexts();
   assert.ok(rows.some((t) => t.includes('added at your request: 1 HBR')), rows.join('|'));
   assert.ok(rows.some((t) => t.includes('added at your request: 1 TSR')), rows.join('|'));
@@ -391,7 +406,9 @@ test('in the desktop app, saving goes through the app and confirms are awaited',
   await page.getByText('No STDF, ATDF or zip files in that folder.').first().waitFor();
   // Chosen in the app's dialog, and dropped on its window: both arrive as paths.
   await page.locator('#drop').click();
-  await page.getByRole('button', { name: 'Summary (text)' }).click();
+  await page.getByRole('tab', { name: 'Report' }).click();
+  await page.locator('[role=tabpanel] pre', { hasText: /\S/ }).waitFor();
+  await page.getByRole('button', { name: 'Save file' }).click();
   await page.waitForFunction(() => window.savedCalls.length === 1);
   const [cmd, name, length] = await page.evaluate(() => window.savedCalls[0]);
   assert.deepEqual([cmd, name], ['save_file', 'valid.summary.txt']);
@@ -404,9 +421,8 @@ test('in the desktop app, saving goes through the app and confirms are awaited',
   assert.equal(await page.evaluate(() => { window.slow = 0; return document.querySelector('header').inert; }), false);
   await page.getByText('drop_PCR.stdf', { exact: true }).first().click();
   await page.getByRole('heading', { name: 'drop_PCR.stdf' }).waitFor();
-  await page.getByRole('button', { name: /^Repair this file/ }).click();
   // A file the engine holds is saved by the app, without coming through the page.
-  await page.getByRole('button', { name: /Download/ }).first().click();
+  await page.getByRole('button', { name: 'Download repaired file' }).click();
   await page.waitForFunction(() => window.savedCalls.length === 2);
   const [from, saved, bytes] = await page.evaluate(() => window.savedCalls[1]);
   assert.deepEqual([from, saved.endsWith('.stdf')], ['engine', true]);
@@ -433,18 +449,13 @@ test('Help opens the guide, About and the diagnostic information, by keyboard to
   assert.equal(await page.evaluate(() => document.activeElement.id), 'help');
   assert.equal(await page.getByRole('menu').count(), 0);
 
-  // The "?" beside the tabs opens the guide at the section for the open tab, and every tab has one to open at.
   await page.setInputFiles('#pick', join(inputs, 'drop_PCR.stdf'));
-  for (const tab of ['Inspect', 'Repair', 'Records', 'Export', 'Split', 'Original']) {
-    await page.getByRole('tab', { name: tab }).click();
-    await page.locator('#busy').waitFor({ state: 'hidden' });
-    await page.getByRole('button', { name: `Help: ${tab}` }).click();
-    await page.locator('dialog .guide, dialog.wide').first().waitFor();
-    const at = await page.evaluate(() => document.activeElement.id);
-    assert.equal(at, tab === 'Original' ? 'records' : tab.toLowerCase(), tab);
-    await page.keyboard.press('Escape');
-    await page.locator('dialog').waitFor({ state: 'detached' });
-  }
+  await page.locator('#busy').waitFor({ state: 'hidden' });
+  await help.click();
+  await page.getByRole('menuitem', { name: 'User guide' }).click();
+  await page.locator('dialog.wide .dlg-body.guide').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('dialog').waitFor({ state: 'detached' });
 
   await help.click();
   await page.getByRole('menuitem', { name: 'About stdf-tools' }).click();
@@ -500,15 +511,27 @@ test('a changed option marks the result out of date', async () => {
   const { page, problems } = await fresh();
   await page.setInputFiles('#pick', join(inputs, 'drop_PCR.stdf'));
   await page.locator('#detail h2').waitFor();
-  await page.getByRole('tab', { name: 'Repair' }).click();
-  await page.getByRole('button', { name: 'Repair', exact: true }).click();
-  await page.locator('#detail h3', { hasText: 'Result' }).waitFor();
+  await page.getByRole('tab', { name: 'Problems' }).click();
+  await page.locator('#detail h3.result').waitFor();
+  await page.getByText('Repair options').click();
   assert.equal(await page.locator('.stale').isHidden(), true);
-  await page.getByLabel('Remove records with unknown types').check();
+  // Only the options that could change this file are offered.
+  assert.equal(await page.getByLabel('Remove records with unknown types').count(), 0);
+  await page.getByLabel('Add an audit record (ATR) when the file changes').uncheck();
   await page.locator('.stale').waitFor({ state: 'visible' });
   await page.getByRole('button', { name: 'Repair again' }).click();
   // The Result heading is already on the page from the first repair, so wait for the note itself.
   await page.locator('.stale').waitFor({ state: 'hidden', timeout: 10000 });
+  await page.close();
+  assert.deepEqual(problems, []);
+});
+
+test('a file with the same wafer twice is not offered for splitting', async () => {
+  const { page, problems } = await fresh();
+  await upload(page, 'twice.stdf', lotFile('LOT9', [['W01', 5], ['W01', 4]]));
+  await page.locator('#detail h2').waitFor();
+  await page.getByRole('tab', { name: 'Export' }).click();
+  await page.getByText('there is nothing to split').waitFor();
   await page.close();
   assert.deepEqual(problems, []);
 });

@@ -128,6 +128,8 @@ pub struct Summary {
     pub files: Vec<FileSummary>,
     pub errors: usize,
     pub warnings: usize,
+    /// Errors and warnings that a repair cannot put right; they are counted in `errors` and `warnings` too.
+    pub not_repaired: usize,
     /// The commonest defects: record, problem, spec section, how many.
     pub top_defects: Vec<(String, String, String, usize)>,
     pub exit_code: i32,
@@ -417,6 +419,7 @@ pub fn summarise_bytes(name: &str, data: &[u8], format: Option<Format>, compress
         files: Vec::new(),
         errors: health.count(Severity::Error),
         warnings: health.count(Severity::Warning),
+        not_repaired: health.not_repaired(),
         top_defects: Vec::new(),
         exit_code: health.exit_code(),
         fatal: health.fatal.clone(),
@@ -569,6 +572,7 @@ impl Summary {
         let _ = writeln!(o, "{}: {}{order}, {} bytes{}", self.name, self.format.label(), grouped(self.size), comp.unwrap_or_default());
         let health = match self.exit_code {
             0 => "clean".to_string(),
+            1 if self.not_repaired > 0 => format!("not fully repairable: {} error(s), {} warning(s), {} of them cannot be repaired", self.errors, self.warnings, self.not_repaired),
             1 => format!("repairable: {} error(s), {} warning(s)", self.errors, self.warnings),
             _ => format!("unrecoverable: {}", self.fatal.clone().unwrap_or_default()),
         };
@@ -578,7 +582,9 @@ impl Summary {
         }
         let next = match self.exit_code {
             0 => "ready to open in tsmap",
-            1 => "run stdf-tools on it before opening it in tsmap",
+            1 if self.not_repaired == 0 => "run stdf-tools on it before opening it in tsmap",
+            1 if self.not_repaired < self.errors + self.warnings => "run stdf-tools on it, then correct what is left: the specification does not say what the right value is",
+            1 => "correct the value by hand (in stdf-tools: Records, Edit): the specification does not say what it should be",
             _ => "check the source of the file; it cannot be read",
         };
         let _ = writeln!(o, "next: {next}");
@@ -599,7 +605,7 @@ impl Summary {
     pub fn to_json(&self) -> String {
         let mut o = String::new();
         let opt = |t: Option<u64>| t.map(|v| v.to_string()).unwrap_or_else(|| "null".into());
-        let _ = write!(o, "{{\"file\":{},\"format\":{},\"bytes\":{},\"compression\":{},\"byte_order\":{},\"exit_code\":{},\"errors\":{},\"warnings\":{},\"fatal\":{},", jstr(&self.name), jstr(self.format.label()), self.size, self.compression.map(jstr).unwrap_or_else(|| "null".into()), match self.order { Some(Order::Le) => "\"little\"", Some(Order::Be) => "\"big\"", None => "null" }, self.exit_code, self.errors, self.warnings, self.fatal.as_deref().map(jstr).unwrap_or_else(|| "null".into()));
+        let _ = write!(o, "{{\"file\":{},\"format\":{},\"bytes\":{},\"compression\":{},\"byte_order\":{},\"exit_code\":{},\"errors\":{},\"warnings\":{},\"not_repaired\":{},\"fatal\":{},", jstr(&self.name), jstr(self.format.label()), self.size, self.compression.map(jstr).unwrap_or_else(|| "null".into()), match self.order { Some(Order::Le) => "\"little\"", Some(Order::Be) => "\"big\"", None => "null" }, self.exit_code, self.errors, self.warnings, self.not_repaired, self.fatal.as_deref().map(jstr).unwrap_or_else(|| "null".into()));
         o.push_str("\"top_defects\":[");
         for (i, (r, p, s, n)) in self.top_defects.iter().enumerate() {
             if i > 0 {

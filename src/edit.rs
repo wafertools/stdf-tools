@@ -587,7 +587,7 @@ pub fn add_to_report(notes: &[Note], rep: &mut Report) {
     for n in notes {
         let problem = match n.action {
             Action::Deleted => "record deleted by you".to_string(),
-            _ => format!("changed by you from {} to {}", n.old, n.new),
+            _ => format!("edited from {} to {}", n.old, n.new),
         };
         let spec = if n.action == Action::Deleted { "-" } else { SPEC };
         rep.add(Severity::Info, n.at, &n.record, n.field.as_deref(), spec, problem, n.action, None);

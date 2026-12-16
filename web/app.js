@@ -1,11 +1,13 @@
 import { zip } from './zip.js';
 import { initTheme } from './theme.js';
+import { picker } from './picker.js';
 import { createEngine, pathFile } from './engine.js';
-import { initHelp, openGuide } from './help.js';
+import { initHelp } from './help.js';
 import * as log from './log.js';
 
 const $ = (id) => document.getElementById(id);
 initTheme($('theme'));
+picker($('theme'));
 const GB = 1024 ** 3;
 // Set when the page runs inside the desktop app (src-tauri). There, `confirm` answers with a promise and a download
 // link does nothing, so every `confirm` is awaited and saving goes through the app's own dialog.
@@ -17,7 +19,7 @@ const waiting = new Map();
 const files = new Map();
 let nextId = 1;
 let current = null;
-let hideMissing = false;
+let hideMissing = true;
 
 worker.onmessage = (e) => {
   const m = e.data;
@@ -143,7 +145,6 @@ function tabset(label, names, active, idBase, onOpen) {
 }
 
 // The guide's section for each tab.
-const SECTIONS = { Inspect: 'inspect', Repair: 'repair', Records: 'records', Export: 'export', Split: 'split', Original: 'records' };
 initHelp({ button: $('help'), desktop, about: () => ask({ type: 'about' }) });
 
 // ---- start screen ----------------------------------------------------------------------------------------------
@@ -178,7 +179,7 @@ desktop?.event.listen('tauri://drag-leave', () => drop.classList.remove('over'))
 $('pick').addEventListener('change', (e) => { const list = [...e.target.files]; e.target.value = ''; load(list); });
 $('add').addEventListener('click', choose);
 $('again').addEventListener('click', async () => {
-  if ([...files.values()].some((x) => x.res?.edited) && !(await confirm('Some files have edits that are not saved. Start again and lose them?'))) return;
+  if ([...files.values()].some((x) => x.res?.edited) && !(await confirm('Some files have edits that are not saved. Remove them all and lose the edits?'))) return;
   for (const id of files.keys()) worker.postMessage({ type: 'free', id });
   files.clear();
   current = null;
@@ -256,6 +257,9 @@ async function load(picked) {
       const m = await ask({ type: 'load', id: entry.id, name: entry.file.name, path, buf }, buf && [buf]);
       entry.info = m.info;
       entry.text = m.text;
+      // A damaged file is repaired as it is opened: the result is a copy, so nothing of the person's is changed.
+      // So is one that holds several files joined end to end, which the repair separates.
+      if (m.info.exit_code === 1 || (m.info.exit_code === 0 && joinedCount(m.info) > 1)) await runRepair(entry);
     } catch (err) {
       entry.info = { exit_code: 2, fatal: String(err.message), files: [], top_defects: [], errors: 1, warnings: 0, format: '', bytes: 0 };
     }
@@ -280,19 +284,18 @@ function renderList() {
   ul.textContent = '';
   $('files-n').textContent = `(${files.size})`;
   for (const [id, e] of files) {
-    const h = e.info ? e.info.exit_code : null;
-    const joined = e.info && e.info.files && e.info.files.length > 1 ? ` · ${e.info.files.length} files joined` : '';
-    const state = e.res?.edited ? ' · edited' : e.res && !e.res.fatal ? ' · repaired' : '';
+    const st = status(e);
     const b = el('button', { type: 'button', 'aria-current': String(id === current) },
-      el('span', { class: h == null ? 'badge' : `badge b${h}` }, h == null ? 'Reading' : HEALTH[h]),
-      el('span', { class: 'name' }, e.file.name), el('small', {}, size(e.file.size) + joined + state));
+      el('span', { class: st.cls }, st.label),
+      el('span', { class: 'name' }, e.file.name), el('small', {}, size(e.file.size)));
     b.addEventListener('click', () => { if (e.info) select(id); });
-    const rm = el('button', { type: 'button', class: 'bare small', 'aria-label': `Remove ${e.file.name}`, onclick: () => remove(id) }, 'Remove');
+    const rm = el('button', { type: 'button', class: 'bare small', 'aria-label': `Remove ${e.file.name}`, title: 'Remove', onclick: () => remove(id) }, '×');
     ul.append(el('li', { class: 'file' }, b, rm));
   }
   const pieces = [...files.values()].reduce((a, x) => a + (x.res ? x.res.pieces : 0), 0);
-  $('zip').hidden = pieces < 2;
+  $('zip').hidden = pieces < 2 || files.size < 2;
   $('merge-open').disabled = [...files.values()].filter((e) => e.info && e.info.exit_code !== 2).length < 2;
+  $('merge-why').hidden = !$('merge-open').disabled || files.size < 2;
   $('merge-open').setAttribute('aria-current', String(merge.open));
 }
 
@@ -369,7 +372,74 @@ async function save(blob, name) {
 
 
 // ---- one file ----------------------------------------------------------------------------------------------------
-function select(id, tab = 'Inspect', focus = true) {
+// Whether the repaired file differs from the file as given: something in it was done other than noting or leaving.
+function changed(res) {
+  return !!res && !res.fatal && (res.edited || res.report.issues.some((x) => x.action !== 'left as it is' && x.action !== 'noted'));
+}
+
+// Problems that are still in the repaired file, because the specification does not say what the right value is.
+function stillWrong(res) {
+  if (!res || res.fatal) return [];
+  return res.report.issues.filter((x) => x.action === 'left as it is' && x.severity !== 'info' && (!res.edited || x.edit));
+}
+
+// How many complete files the input holds, joined end to end.
+const joinedCount = (info) => info?.files?.length || 0;
+
+// What the file list and the file's header say about the file as it stands now.
+function status(entry) {
+  const { info, res } = entry;
+  if (!info) return { label: 'Reading', cls: 'badge' };
+  if (info.exit_code === 2) return { label: HEALTH[2], cls: 'badge b2' };
+  if (res?.fatal) return { label: 'Cannot be repaired', cls: 'badge b2' };
+  if (res?.edited) return { label: 'Edited', cls: 'badge b0' };
+  if (joinedCount(info) > 1) return { label: `${joinedCount(info)} files joined`, cls: 'badge b1' };
+  if (stillWrong(res).length) return { label: 'Not fully repaired', cls: 'badge b1' };
+  if (changed(res)) return { label: 'Repaired', cls: 'badge b0' };
+  const h = res && !res.fatal ? 0 : info.exit_code;
+  return { label: HEALTH[h], cls: `badge b${h}` };
+}
+
+// Download one of the repaired files, after saying what could not be put right in it.
+async function downloadPiece(entry, p) {
+  const { file, res, id } = entry;
+  const left = leftInFile(res, p);
+  if (left.length) {
+    const list = left.slice(0, 5).map((i) => `  ${i.record}${i.field ? ' ' + i.field : ''}: ${i.problem}`).join('\n');
+    const more = left.length > 5 ? `\n  and ${left.length - 5} more` : '';
+    const what = left.length === 1 ? 'one value that breaks' : `${left.length} values that break`;
+    if (!(await confirm(`This file still has ${what} the specification:\n\n${list}${more}\n\nThe tool could not repair these, because the specification does not say what the right value is. Download the file anyway?`))) return;
+  }
+  await download({ type: 'piece', id, piece: p }, outName(file.name, res, p));
+}
+
+// The separated files of a joined input, together.
+function downloadSeparate(entry) {
+  const { file, res, id } = entry;
+  return working('Building the zip file…', async () => {
+    const out = [];
+    for (let p = 0; p < res.pieces; p++) out.push({ name: outName(file.name, res, p), bytes: (await ask({ type: 'piece', id, piece: p })).bytes });
+    await save(zip(out), `${stem(file.name)}.separated.zip`);
+  });
+}
+
+// The name and state of the file, and the download of its repaired copy when that differs from the file given.
+function fileHead(entry) {
+  const { file, info, res } = entry;
+  const st = status(entry);
+  const title = el('h2', { tabindex: '-1' }, file.name);
+  const head = el('div', { class: 'filehead' }, el('div', {}, title,
+    el('div', {}, el('span', { class: st.cls }, st.label), `${info.format || ''} · ${size(file.size)}`)));
+  if (res?.pieces > 1 && !res.fatal) {
+    head.append(el('button', { type: 'button', class: 'primary', onclick: () => downloadSeparate(entry) }, `Download ${res.pieces} files (zip)`),
+      el('p', { class: 'filenote' }, `This file is ${res.pieces} complete files joined end to end. They have been separated.`));
+  } else if (changed(res)) {
+    head.append(el('button', { type: 'button', class: 'primary', onclick: () => downloadPiece(entry, 0) }, 'Download repaired file'));
+  }
+  return head;
+}
+
+function select(id, tab = 'Overview', focus = true) {
   current = id;
   merge.open = false;
   renderList();
@@ -377,37 +447,61 @@ function select(id, tab = 'Inspect', focus = true) {
   const { file, info } = entry;
   const d = $('detail');
   d.textContent = '';
-  const title = el('h2', { tabindex: '-1' }, file.name);
-  d.append(title, el('div', {}, el('span', { class: `badge b${info.exit_code}` }, HEALTH[info.exit_code]),
-    `${info.format || ''} · ${size(file.size)}`));
+  let head = fileHead(entry);
+  d.append(head);
+  entry.drawHead = () => { const next = fileHead(entry); head.replaceWith(next); head = next; };
   const readable = info.exit_code !== 2;
-  const names = readable ? ['Inspect', 'Repair', 'Records', 'Export', 'Split', 'Original'] : ['Inspect', 'Original'];
-  const tabs = tabset('Views of this file', names, names.includes(tab) ? tab : 'Inspect', `f${id}`, (name, panel, live) => {
-    if (name === 'Inspect') panel.append(inspectView(entry));
-    else if (name === 'Repair') panel.append(repairView(entry));
-    else if (name === 'Records') {
-      (async () => {
-        if (!entry.res) { panel.append(el('p', { class: 'dim' }, 'Repairing the file with the default options first…')); await runRepair(entry); }
-        if (!live()) return;
-        panel.textContent = '';
-        panel.append(recordsView(id, entry));
-      })();
-    } else if (name === 'Export') exportView(entry, panel, live);
-    else if (name === 'Split') splitView(entry, panel);
-    else if (name === 'Original') panel.append(originalView(file));
+  const names = readable ? ['Overview', 'Problems', 'Records', 'Export', 'Report'] : ['Overview', 'Records', 'Report'];
+  const tabs = tabset('Views of this file', names, names.includes(tab) ? tab : 'Overview', `f${id}`, (name, panel, live) => {
+    if (name === 'Overview') panel.append(inspectView(entry));
+    else if (name === 'Problems') panel.append(repairView(entry));
+    else if (name === 'Records') recordsTab(entry, panel, live);
+    else if (name === 'Export') afterRepair(entry, panel, live, () => exportView(entry, panel));
+    else if (name === 'Report') reportTab(entry, panel, live);
   });
   entry.show = (name) => tabs.open(name);
-  // Help for the open tab, beside the tabs: the question is answered where it comes up.
-  const help = el('button', { type: 'button', class: 'help-here', onclick: () => openGuide(SECTIONS[tabs.current()]) }, '?');
-  const opened = () => help.setAttribute('aria-label', `Help: ${tabs.current()}`);
-  tabs.list.addEventListener('click', opened);
-  tabs.list.addEventListener('keydown', opened);
-  d.append(el('div', { class: 'tabrow' }, tabs.list, help));
-  if (!readable) d.append(el('p', { class: 'hint' }, 'Repair and Records are not available because this file cannot be read.'));
+  d.append(tabs.list);
+  if (!readable) d.append(el('p', { class: 'hint' }, 'This file cannot be read, so it cannot be repaired or exported.'));
   d.append(tabs.panel);
   tabs.start();
-  opened();
-  if (focus) title.focus({ preventScroll: true });
+  if (focus) head.querySelector('h2').focus({ preventScroll: true });
+}
+
+// The tabs that work on the repaired file make it first, with the chosen options, if it is not there yet.
+async function afterRepair(entry, panel, live, draw) {
+  if (!entry.res) {
+    panel.append(el('p', { class: 'dim' }, 'Preparing the file…'));
+    await runRepair(entry);
+  }
+  if (!live()) return;
+  panel.textContent = '';
+  draw();
+}
+
+// Two or more choices shown side by side, one of them pressed.
+function segmented(label, choices, value, onChange) {
+  const g = el('div', { role: 'group', 'aria-label': label, class: 'seg' });
+  for (const [k, text] of choices) {
+    g.append(el('button', { type: 'button', 'aria-pressed': String(k === value), onclick: (e) => {
+      for (const b of g.children) b.setAttribute('aria-pressed', String(b === e.currentTarget));
+      onChange(k);
+    } }, text));
+  }
+  return g;
+}
+
+function recordsTab(entry, panel, live) {
+  if (entry.info.exit_code === 2) { panel.append(originalView(entry.file)); return; }
+  const body = el('div');
+  const show = () => {
+    body.textContent = '';
+    if (entry.original) { body.append(originalView(entry.file)); return; }
+    const mine = el('div');
+    body.append(mine);
+    afterRepair(entry, mine, () => live() && mine.isConnected, () => mine.append(recordsView(entry.id, entry)));
+  };
+  panel.append(segmented('Which file to show', [[false, 'Current file'], [true, 'Original file']], !!entry.original, (v) => { entry.original = v; show(); }), body);
+  show();
 }
 
 async function runRepair(entry) {
@@ -427,6 +521,7 @@ async function runRepair(entry) {
     busy('');
   }
   renderList();
+  if (current === entry.id) entry.drawHead?.();
 }
 
 // ---- Inspect -----------------------------------------------------------------------------------------------------
@@ -443,67 +538,32 @@ function table(caption, heads, rows, numeric = []) {
 // "A", "A and B", "A, B and C".
 const listing = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 
-function compare(stated, measured, differs) {
-  if (stated == null) return el('span', {}, 'Not stated');
-  return differs ? el('span', { class: 'differs' }, 'Differs') : el('span', { class: 'match' }, 'Match');
-}
-
 function inspectView(entry) {
-  const { info, file } = entry;
+  const { info } = entry;
   const w = el('div');
   const h = info.exit_code;
-  const msg = h === 0 ? 'Clean: no defects found.' : h === 1 ? `Repairable: ${plural(info.errors, 'error')}, ${plural(info.warnings, 'warning')}.` : `Unreadable: ${info.fatal || 'the file cannot be read'}.`;
+  const msg = h === 0 ? 'No defects found.' : h === 1 ? `${[info.errors ? plural(info.errors, 'error') : '', info.warnings ? plural(info.warnings, 'warning') : ''].filter(Boolean).join(' and ')} found in your file.` : `Unreadable: ${info.fatal || 'the file cannot be read'}.`;
   const box = el('div', { class: `health h${h}` }, el('b', {}, msg));
-  if (info.top_defects.length) {
-    box.append(el('ul', {}, ...info.top_defects.map((x) => el('li', {}, `${num(x.count)} × ${x.record}: ${x.problem} (${x.spec})`))));
-  }
-  // Records most files hold that this one lacks, and which of them the repair can add from the file's own records.
-  const usual = (info.files || []).flatMap((f) => f.usual_missing || []);
-  const addable = [...new Set(usual.filter((u) => u.can_add).map((u) => u.record))];
-  if (h === 0 && usual.length) box.append(el('p', { class: 'sub' }, 'Some records and values most files hold are missing. The file is valid without them; see below.'));
-  const acts = el('div', { class: 'actions' });
-  if (h === 1) acts.append(el('button', { type: 'button', class: 'primary', onclick: async () => { entry.show('Repair'); await runRepair(entry); entry.show('Repair'); } }, 'Repair this file'));
-  if (addable.length && h !== 2) {
-    acts.append(el('button', { type: 'button', class: h === 0 ? 'primary' : '', onclick: async () => {
-      entry.opts.addSummaries = true;
-      entry.show('Repair');
-      await runRepair(entry);
-      entry.show('Repair');
-    } }, `${h === 1 ? 'Repair and add' : 'Add'} the ${listing(addable)}`));
-  }
-  if (h === 0) acts.append(el('button', { type: 'button', onclick: () => entry.show('Repair') }, 'Open the Repair tab'));
-  const base = stem(file.name);
-  acts.append(el('button', { type: 'button', onclick: () => save(new Blob([entry.text], { type: 'text/plain' }), base + '.summary.txt') }, 'Summary (text)'),
-    el('button', { type: 'button', onclick: () => save(new Blob([JSON.stringify(info, null, 2)], { type: 'application/json' }), base + '.summary.json') }, 'Summary (JSON)'));
-  box.append(acts);
+  if (h === 1) box.append(' ', el('button', { type: 'button', class: 'link', onclick: () => entry.show('Problems') }, 'See what was done'));
   w.append(box);
   if (h === 2) return w;
-  if (info.files.length > 1) w.append(el('div', { class: 'notice' }, `This input holds ${info.files.length} files joined end to end. Each is described below.`));
+  if (changed(entry.res)) w.append(el('p', { class: 'hint' }, 'The details below describe the original file.'));
+  if (info.files.length > 1) w.append(el('div', { class: 'notice' }, 'Each of the joined files is described below.'));
   info.files.forEach((f, k) => {
     const s = el('section', { 'aria-label': info.files.length > 1 ? `File ${k + 1} of ${info.files.length}` : 'Contents' });
     if (info.files.length > 1) s.append(el('h3', {}, `File ${k + 1} of ${info.files.length}`));
-    const stat = (label, v) => el('div', {}, el('b', {}, String(v)), el('span', {}, label));
+    // A count the file states differently is said on its card.
+    const stat = (label, v, stated) => el('div', {}, el('b', {}, String(v)), el('span', {}, label), ...(stated == null ? [] : [el('span', { class: 'differs' }, `file states ${num(stated)}`)]));
     const pct = f.parts ? ` (${((f.passed * 100) / f.parts).toFixed(1)}%)` : '';
-    s.append(el('div', { class: 'summary' }, stat('parts', num(f.parts)), stat('good', num(f.passed) + pct), stat('failed', num(f.failed)),
+    s.append(el('div', { class: 'summary' }, stat('parts', num(f.parts), f.parts_differ ? f.stated_parts : null),
+      stat('good', num(f.passed) + pct, f.good_differs ? f.stated_good : null), stat('failed', num(f.failed)),
       stat('wafers', num(f.wafers.length)), stat('tests', num(f.tests)), stat('records', num(f.records))));
-    if (f.usual_missing?.length) {
-      s.append(el('h3', {}, 'Usually present, missing here'),
-        el('ul', { class: 'usual' }, ...f.usual_missing.map((u) => el('li', {}, u.note, u.can_add ? el('span', { class: 'can' }, ' Can be added.') : ''))),
-        el('p', { class: 'hint' }, f.usual_missing.some((u) => u.can_add)
-          ? 'The specification does not require these. The ones that can be added are counted from the parts and results in this file; nothing is made up. Use the button above, or the option on the Repair tab.'
-          : 'The specification does not require these. The file holds no data to fill them in, so they cannot be added.'));
-    }
-    s.append(el('h3', {}, 'What the file states, and what was counted'),
-      el('div', { class: 'narrow' }, table('Stated and counted totals', ['', 'Stated', 'Counted', 'Result'], [
-        ['Parts', f.stated_parts == null ? '–' : num(f.stated_parts), num(f.parts), compare(f.stated_parts, f.parts, f.parts_differ)],
-        ['Good parts', f.stated_good == null ? '–' : num(f.stated_good), num(f.passed), compare(f.stated_good, f.passed, f.good_differs)],
-      ], [1, 2])),
-      el('p', { class: 'hint' }, 'Stated totals come from the PCR. A part counts as good when its PRR says it passed.'));
-    const kv = (pairs) => el('dl', { class: 'kv' }, ...pairs.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v || '–')]));
+    const kv = (pairs) => el('dl', { class: 'kv two' }, ...pairs.filter(([, v]) => v).flatMap(([k2, v]) => [el('dt', {}, k2), el('dd', {}, v)]));
     s.append(el('h3', {}, 'Lot'), kv([['Lot', f.lot], ['Sublot', f.sublot], ['Part type', f.part_type], ['Job', f.job], ['Tester', f.tester], ['Node', f.node],
-      ['Started', f.start ? when(f.start) + ' (tester local time)' : ''], ['Finished', f.finish ? when(f.finish) + ' (tester local time)' : ''],
-      ['Heads and sites', `${f.heads} head(s), ${f.sites} site(s)`], ['Tests', `${num(f.tests)}, ${num(f.tests_with_limits)} with limits, ${num(f.tests_with_units)} with units`],
-      ['Parts that ended abnormally', num(f.abnormal)], ['Parts with no pass/fail result', num(f.no_pass_fail)]]));
+      ['Started', f.start ? when(f.start) : ''], ['Finished', f.finish ? when(f.finish) : ''],
+      ['Heads and sites', f.heads ? `${plural(f.heads, 'head')}, ${plural(f.sites, 'site')}` : ''], ['Tests', f.tests ? `${num(f.tests)}, ${num(f.tests_with_limits)} with limits, ${num(f.tests_with_units)} with units` : ''],
+      ['Ended abnormally', f.abnormal ? plural(f.abnormal, 'part') : ''], ['No pass/fail result', f.no_pass_fail ? plural(f.no_pass_fail, 'part') : '']]));
+    if (f.start) s.append(el('p', { class: 'hint' }, 'Times are the tester’s local time.'));
     if (f.wafers.length) {
       s.append(el('h3', {}, `Wafers (${num(f.wafers.length)})`), table('Wafers', ['Wafer', 'Head', 'Parts', 'Good', 'Stated parts', 'Started', 'Notes'],
         f.wafers.map((x) => [x.wafer || '–', x.head, num(x.parts), num(x.passed), x.stated_parts == null ? '–' : num(x.stated_parts), when(x.start),
@@ -513,10 +573,22 @@ function inspectView(entry) {
     for (const [name, rows] of [['Hard bins', f.hard_bins], ['Soft bins', f.soft_bins]]) {
       if (rows.length) s.append(el('h3', {}, `${name} (${num(rows.length)})`), table(name, ['Bin', 'Parts', 'Pass or fail', 'Name'], rows.map((b) => [b.number, num(b.parts), b.pass_fail || '–', b.name || '–']), [0, 1]));
     }
-    const counts = Object.entries(f.record_counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-    s.append(el('h3', {}, 'Records'), el('ul', { class: 'counts' }, ...counts.map(([k, v]) => el('li', {}, el('b', {}, k), num(v)))));
     w.append(s);
   });
+  // Records most files hold that this one lacks, and which of them the repair can add from the file's own records.
+  const usual = info.files.flatMap((f) => f.usual_missing || []);
+  if (usual.length) {
+    const addable = [...new Set(usual.filter((u) => u.can_add).map((u) => u.record))];
+    w.append(el('h3', {}, 'Not in this file (optional)'),
+      el('ul', { class: 'usual' }, ...[...new Set(usual.map((u) => u.note.split(/(?<=\.)\s/)[0] + (u.can_add ? '\n+' : '')))].map((t) => el('li', {}, t.replace('\n+', ''), t.endsWith('\n+') ? el('span', { class: 'can' }, ' Can be added.') : ''))));
+    if (addable.length && !entry.res?.edited && !entry.opts.addSummaries) {
+      w.append(el('div', { class: 'actions' }, el('button', { type: 'button', onclick: async () => {
+        entry.opts.addSummaries = true;
+        await runRepair(entry);
+        select(entry.id, 'Problems');
+      } }, `Add ${listing(addable)} records`)));
+    }
+  }
   return w;
 }
 
@@ -555,79 +627,79 @@ function roughRows(info, key) {
     bins: sum((x) => x.hard_bins.length + x.soft_bins.length), wafers: sum((x) => x.wafers.length), lots: f.length }[key];
 }
 
-async function exportView(entry, panel, live) {
-  if (!entry.res) { panel.append(el('p', { class: 'dim' }, 'Repairing the file with the default options first…')); await runRepair(entry); }
-  if (!live()) return;
-  panel.textContent = '';
-  const { file, id } = entry;
-  entry.expChoice ??= { parts: true, results: false, bins: true, wafers: true, lots: true };
-  const choice = entry.expChoice;
+function exportView(entry, panel) {
   const w = el('div');
-  w.append(el('p', { class: 'hint' }, entry.res.edited ? 'Using the repaired file with your edits.' : 'Using the repaired file. The options are on the Repair tab.'));
-  const boxes = TABLES.map(([key, label, what]) => {
-    const c = el('input', { type: 'checkbox' });
-    c.checked = choice[key];
-    c.addEventListener('change', () => { choice[key] = c.checked; go.disabled = !TABLES.some(([k]) => choice[k]); });
-    const n = roughRows(entry.info, key);
-    return el('label', { class: 'optrow' }, c, ` ${label}: ${what}`, el('span', { class: 'dim' }, ` (about ${num(n)} ${n === 1 ? 'row' : 'rows'})`));
-  });
-  const out = el('div');
-  const go = el('button', { type: 'button', class: 'primary', onclick: async () => {
-    const chosen = TABLES.map(([k]) => k).filter((k) => choice[k]);
-    busy('Preparing the tables…');
-    try {
-      const m = await ask({ type: 'export', id, tables: chosen, maxBytes: EXPORT_LIMIT });
-      entry.exp = m.tables;
-    } catch (err) {
-      entry.exp = null;
-      out.textContent = '';
-      out.append(el('div', { class: 'notice', role: 'alert' }, String(err.message)));
-      busy('');
-      return;
-    }
-    busy('');
-    drawResult();
-    say(`Tables ready: ${entry.exp.map((t) => `${t.name} ${plural(t.rows, 'row')}`).join(', ')}.`);
-    out.querySelector('h3')?.focus();
-  } }, 'Prepare tables');
-  go.disabled = !TABLES.some(([k]) => choice[k]);
-  w.append(el('fieldset', {}, el('legend', {}, 'Tables'), ...boxes,
-    el('p', { class: 'hint' }, 'The tables are CSV files. Results are one row for each result. A row that holds a value the repair wrote has written_by_tool set to true, so a placeholder is never mistaken for a measurement. Times are the tester’s local time; no time zone is applied.')),
-    el('div', { class: 'actions' }, go), out);
+  w.append(el('h3', {}, 'File'), fileExport(entry), el('h3', {}, 'CSV tables'), tableExport(entry));
+  // Joined files are already separated; splitting by wafer as well would only confuse the two.
+  if (joinedCount(entry.info) < 2) w.append(el('h3', {}, 'Split'), splitView(entry));
   panel.append(w);
+}
 
-  const drawResult = () => {
-    out.textContent = '';
-    if (!entry.exp) return;
-    const tabs = entry.exp;
-    out.append(el('h3', { tabindex: '-1' }, 'Tables'),
-      table('Tables made', ['Table', 'Rows', 'Size', ''], tabs.map((t) => [t.name, num(t.rows), size(t.size), el('button', { type: 'button', class: 'small', 'aria-label': `Download ${t.name} as CSV`, onclick: () => downloadCsv(entry, t.name) }, 'Download CSV')]), [1, 2]));
-    if (tabs.length > 1) out.append(el('div', { class: 'actions' }, el('button', { type: 'button', class: 'primary', onclick: () => downloadZip(entry, tabs) }, 'Download all (zip)')));
-    const pick = el('select', { 'aria-label': 'Table to preview' }, ...tabs.map((t) => el('option', { value: t.name }, t.name)));
-    const prev = el('div');
-    const show = async () => {
-      const { text } = await ask({ type: 'export-preview', id, table: pick.value, lines: 20 });
-      const rows = parseCsv(text).filter((r) => r.length > 1 || r[0] !== '');
-      const head = rows[0] || [];
-      const mark = head.indexOf('written_by_tool');
-      prev.textContent = '';
-      prev.append(table(`First rows of ${pick.value}`, head, rows.slice(1).map((r) => r.map((c, i) => (i === mark && c === 'true' ? el('span', { class: 'mk' }, c) : c)))));
-    };
-    pick.addEventListener('change', show);
-    out.append(el('h3', {}, 'Preview'), el('label', { class: 'optrow' }, 'Table ', pick), prev, el('p', { class: 'hint' }, `The first 20 rows. The downloads hold all of them. The page makes at most ${size(EXPORT_LIMIT)} of CSV; for more, use stdf-tools export on the command line.`));
-    show();
+// The repaired file, in the format chosen.
+function fileExport(entry) {
+  const to = el('select', { 'aria-label': 'Output format' }, el('option', { value: 'keep' }, 'Same as the input'), el('option', { value: 'stdf' }, 'STDF'), el('option', { value: 'atdf' }, 'ATDF'));
+  to.value = entry.opts.to;
+  to.addEventListener('change', () => { entry.opts.to = to.value; });
+  const row = el('div', { class: 'actions' }, el('span', {}, 'Format'), picker(to));
+  for (let p = 0; p < entry.res.pieces; p++) {
+    row.append(el('button', { type: 'button', onclick: async () => {
+      if (entry.repairedWith !== JSON.stringify(entry.opts)) {
+        if (entry.res.edited && !(await confirm('This file has edits. Writing it with other options repairs it again, which removes them. Continue?'))) return;
+        await runRepair(entry);
+      }
+      if (entry.res.fatal) alert(entry.res.fatal); else await downloadPiece(entry, p);
+    } }, entry.res.pieces > 1 ? `Download file ${p + 1}` : 'Download file'));
+  }
+  return row;
+}
+
+function tableExport(entry) {
+  const { id } = entry;
+  const prev = el('div');
+  const errs = el('div', { class: 'notice', role: 'alert', hidden: '' });
+  // Tables are made when they are asked for.
+  const make = async (names) => {
+    errs.hidden = true;
+    try {
+      await ask({ type: 'export', id, tables: names, maxBytes: EXPORT_LIMIT });
+      return true;
+    } catch (err) {
+      errs.hidden = false;
+      errs.textContent = String(err.message);
+      return false;
+    }
   };
-  drawResult();
+  const preview = (key) => working('Preparing the table…', async () => {
+    if (!(await make([key]))) return;
+    const { text } = await ask({ type: 'export-preview', id, table: key, lines: 20 });
+    const rows = parseCsv(text).filter((r) => r.length > 1 || r[0] !== '');
+    const head = rows[0] || [];
+    const mark = head.indexOf('written_by_tool');
+    prev.textContent = '';
+    prev.append(el('h4', { tabindex: '-1' }, `First rows of ${key}`), table(`First rows of ${key}`, head, rows.slice(1).map((r) => r.map((c, i) => (i === mark && c === 'true' ? el('span', { class: 'mk' }, c) : c)))));
+    prev.querySelector('h4').focus();
+  });
+  const rows = TABLES.map(([key, label, what]) => [label, what, num(roughRows(entry.info, key)),
+    el('span', { class: 'row-actions' },
+      el('button', { type: 'button', class: 'small', 'aria-label': `Preview ${key}`, onclick: () => preview(key) }, 'Preview'),
+      el('button', { type: 'button', class: 'small', 'aria-label': `Download ${key} as CSV`, onclick: async () => { if (await make([key])) await downloadCsv(entry, key); } }, 'Download'))]);
+  return el('div', {}, table('CSV tables', ['Table', 'What it holds', 'About rows', ''], rows, [2]),
+    el('div', { class: 'actions' }, el('button', { type: 'button', onclick: async () => {
+      const names = TABLES.map(([k]) => k);
+      if (await make(names)) await downloadZip(entry, names);
+    } }, 'Download all (zip)')),
+    el('p', { class: 'hint' }, 'A row that holds a value the repair wrote has written_by_tool set to true. Times are the tester’s local time.'),
+    errs, prev);
 }
 
 async function downloadCsv(entry, tableName) {
   await download({ type: 'export-bytes', id: entry.id, table: tableName }, `${stem(entry.file.name)}.${tableName}.csv`, 'text/csv');
 }
 
-function downloadZip(entry, tabs) {
+function downloadZip(entry, names) {
   return working('Building the zip file…', async () => {
     const out = [];
-    for (const t of tabs) out.push({ name: `${stem(entry.file.name)}.${t.name}.csv`, bytes: (await ask({ type: 'export-bytes', id: entry.id, table: t.name })).bytes });
+    for (const n of names) out.push({ name: `${stem(entry.file.name)}.${n}.csv`, bytes: (await ask({ type: 'export-bytes', id: entry.id, table: n })).bytes });
     save(zip(out), `${stem(entry.file.name)}.tables.zip`);
   });
 }
@@ -656,19 +728,24 @@ function notesList(notes) {
   return notes.length ? el('div', {}, el('h3', {}, 'What was rebuilt'), el('ul', {}, ...notes.map((n) => el('li', {}, n)))) : el('div');
 }
 
-function splitView(entry, panel) {
-  const { id, file } = entry;
-  entry.splitBy ??= 'wafer';
+// Splitting is offered only where it would make more than one file.
+function splitView(entry) {
+  const { id, file, info } = entry;
+  const wafers = new Set(info.files.flatMap((f) => f.wafers.map((x) => x.wafer))).size;
+  const heads = Math.max(0, ...info.files.map((f) => f.heads));
+  const choices = [...(wafers > 1 ? [['wafer', 'By wafer']] : []), ...(heads > 1 ? [['head', 'By head']] : [])];
+  if (!choices.length) return el('p', { class: 'hint' }, 'This file has one wafer and one test head at most, so there is nothing to split.');
+  if (!choices.some(([k]) => k === entry.splitBy)) entry.splitBy = choices[0][0];
   const out = el('div');
-  const by = el('div', { role: 'group', 'aria-labelledby': `split-by-${id}`, class: 'seg' });
-  const draw = () => {
-    by.textContent = '';
-    for (const [k, label] of [['wafer', 'Wafer'], ['head', 'Head']]) {
-      by.append(el('button', { type: 'button', 'aria-pressed': String(entry.splitBy === k), onclick: () => { entry.splitBy = k; entry.split = null; out.textContent = ''; draw(); } }, label));
-    }
+  const show = () => {
+    out.textContent = '';
+    const m = entry.split;
+    if (!m) return;
+    out.append(el('h4', { tabindex: '-1' }, plural(m.files.length, 'file')), madeTable(`split:${id}`, m, 'Files made by the split'));
+    if (m.files.length > 1) out.append(el('div', { class: 'actions' }, el('button', { type: 'button', onclick: () => downloadMade(`split:${id}`, m, `${stem(file.name)}.split.zip`) }, 'Download all files (zip)')));
+    out.append(notesList(m.notes));
   };
-  draw();
-  const go = el('button', { type: 'button', class: 'primary', onclick: async () => {
+  const go = el('button', { type: 'button', onclick: async () => {
     busy('Splitting…');
     out.textContent = '';
     try {
@@ -682,21 +759,12 @@ function splitView(entry, panel) {
     busy('');
     show();
     say(`${plural(entry.split.files.length, 'file')} ready.`);
-    out.querySelector('h3')?.focus();
-  } }, 'Split');
-  const show = () => {
-    out.textContent = '';
-    const m = entry.split;
-    if (!m) return;
-    out.append(el('h3', { tabindex: '-1' }, `${plural(m.files.length, 'file')}`), madeTable(`split:${id}`, m, 'Files made by the split'));
-    if (m.files.length > 1) out.append(el('div', { class: 'actions' }, el('button', { type: 'button', class: 'primary', onclick: () => downloadMade(`split:${id}`, m, `${stem(file.name)}.split.zip`) }, 'Download all (zip)')));
-    out.append(el('p', { class: 'hint' }, 'Every file is complete and valid, with its own FAR, MIR and MRR.'), notesList(m.notes));
-  };
-  panel.append(el('p', { class: 'hint' }, 'Splits the file as repaired with the default options. Edits made on the Records tab are not used.'),
-    el('fieldset', {}, el('legend', {}, 'Split'), el('div', { class: 'optrow' }, el('span', { id: `split-by-${id}` }, 'Split by '), by),
-      el('p', { class: 'hint' }, 'A wafer file holds one wafer; a head file holds the parts tested by one test head. Files are named from the lot and the wafer, with characters that are unsafe in file names replaced.')),
-    el('div', { class: 'actions' }, go), out);
+    out.querySelector('h4')?.focus();
+  } }, choices.length > 1 ? 'Split' : `Split ${choices[0][1].toLowerCase()}`);
+  const wrap = el('div', {}, el('div', { class: 'actions' }, ...(choices.length > 1 ? [segmented('Split by', choices, entry.splitBy, (k) => { entry.splitBy = k; entry.split = null; out.textContent = ''; })] : []), go),
+    el('p', { class: 'hint' }, entry.res?.edited ? 'Split does not use your edits yet: it starts from the original file.' : 'Split starts from the original file, repaired with the default options.'), out);
   show();
+  return wrap;
 }
 
 // The Merge screen takes the place of the file's tabs; the file list stays.
@@ -720,8 +788,7 @@ async function drawMerge(focus = false) {
   d.textContent = '';
   const title = el('h2', { tabindex: '-1' }, 'Merge files');
   const back = el('button', { type: 'button', class: 'bare', onclick: () => { select([...files.keys()][0]); $('merge-open').focus(); } }, 'Back to files');
-  const help = el('button', { type: 'button', class: 'help-here', 'aria-label': 'Help: Merge', onclick: () => openGuide('merge') }, '?');
-  d.append(el('div', { class: 'actions' }, back, help), title,
+  d.append(el('div', { class: 'actions' }, back), title,
     el('p', { class: 'hint' }, 'Joins files of one lot into one complete file. The files are repaired with the default options first. Wafers are kept in the order below.'));
   const chosen = merge.order.filter((id) => merge.on.has(id));
   // 1. Choose and order
@@ -732,13 +799,14 @@ async function drawMerge(focus = false) {
     c.checked = merge.on.has(id);
     c.addEventListener('change', () => { c.checked ? merge.on.add(id) : merge.on.delete(id); merge.result = null; merge.name = ''; drawMerge(); });
     const move = (to) => { const o = merge.order; [o[i], o[to]] = [o[to], o[i]]; merge.result = null; merge.name = ''; drawMerge(); };
-    const up = el('button', { type: 'button', class: 'small', 'aria-label': `Move ${e.file.name} up`, onclick: () => move(i - 1) }, 'Move up');
-    const dn = el('button', { type: 'button', class: 'small', 'aria-label': `Move ${e.file.name} down`, onclick: () => move(i + 1) }, 'Move down');
+    const up = el('button', { type: 'button', class: 'small', 'aria-label': `Move ${e.file.name} up`, onclick: () => move(i - 1) }, '↑');
+    const dn = el('button', { type: 'button', class: 'small', 'aria-label': `Move ${e.file.name} down`, onclick: () => move(i + 1) }, '↓');
     up.disabled = i === 0;
     dn.disabled = i === merge.order.length - 1;
     list.append(el('li', { class: 'optrow' }, c, ` ${e.file.name} `, el('span', { class: 'dim' }, size(e.file.size)), ' ', up, ' ', dn));
   });
-  d.append(el('fieldset', {}, el('legend', {}, 'Files, in the order of the wafers in the result'), list));
+  const stops = el('div');
+  d.append(stops, el('fieldset', {}, el('legend', {}, 'Files, in the order of the wafers in the result'), list));
   const rest = el('div');
   d.append(rest);
   if (focus) title.focus({ preventScroll: true });
@@ -767,8 +835,11 @@ async function drawMerge(focus = false) {
   merge.check = check;
   rest.textContent = '';
   const mark = (differs, v) => (differs ? el('span', { class: 'differs' }, `${v || '(none)'} — Differs`) : (v || '(none)'));
-  rest.append(el('h3', {}, 'Check'), table('Identity fields of each file', ['Field', ...check.names], check.rows.map((r) => [r.label, ...r.values.map((v) => mark(r.differs, v))])));
-  if (check.blockers.length) rest.append(el('div', { class: 'notice', role: 'alert' }, el('b', {}, 'The files cannot be merged'), el('ul', {}, ...check.blockers.map((b) => el('li', {}, b))),
+  const differing = check.rows.filter((r) => r.differs);
+  rest.append(el('h3', {}, 'Check'), differing.length
+    ? table('Fields that differ between the files', ['Field', ...check.names], differing.map((r) => [r.label, ...r.values.map((v) => mark(true, v))]))
+    : el('p', {}, 'Lot, part type, job and tester match in every file.'));
+  if (check.blockers.length) stops.append(el('div', { class: 'notice', role: 'alert' }, el('b', {}, 'The files cannot be merged'), el('ul', {}, ...check.blockers.map((b) => el('li', {}, b))),
     el('p', {}, 'Merge never changes a lot name or combines two runs of one wafer. Take a file out of the list to go on.')));
   if (check.warnings.length) rest.append(el('div', { class: 'hint' }, el('ul', {}, ...check.warnings.map((b) => el('li', {}, b)))));
   // 3. Result details
@@ -800,117 +871,98 @@ async function drawMerge(focus = false) {
     resultBox.append(el('h3', { tabindex: '-1' }, 'Result'), madeTable('merge', merge.result, 'The merged file'), notesList(merge.result.notes));
   };
   rest.append(el('h3', {}, 'Result'), el('fieldset', {}, el('legend', {}, 'The merged file'),
-    el('label', { class: 'optrow' }, 'Name ', nm), el('label', { class: 'optrow' }, 'Format ', fmt),
+    el('label', { class: 'optrow' }, 'Name ', nm), el('label', { class: 'optrow' }, 'Format ', picker(fmt)),
     el('p', { class: 'hint' }, `${num(check.parts)} parts on ${num(check.wafers)} ${check.wafers === 1 ? 'wafer' : 'wafers'} expected.`)),
     el('div', { class: 'actions' }, go), el('p', { class: 'hint' }, check.blockers.length ? 'Merge is not available because of the reasons above.' : 'The first file’s header is used, with the earliest start time. Counts and bin totals are rebuilt from the parts.'), resultBox);
   showResult();
 }
 
 
-// ---- Repair ------------------------------------------------------------------------------------------------------
+// ---- Problems ----------------------------------------------------------------------------------------------------
 function repairView(entry) {
   const w = el('div');
   const o = entry.opts;
+  const { info } = entry;
   const check = (key, label) => {
     const c = el('input', { type: 'checkbox' });
     c.checked = o[key];
     c.addEventListener('change', () => { o[key] = c.checked; stale(); });
     return el('label', { class: 'optrow' }, c, ' ' + label);
   };
-  const to = el('select', {}, el('option', { value: 'keep' }, 'Same as the input'), el('option', { value: 'stdf' }, 'STDF'), el('option', { value: 'atdf' }, 'ATDF'));
-  to.value = o.to;
-  to.addEventListener('change', () => { o.to = to.value; stale(); });
   const note = el('div', { class: 'notice stale', hidden: '' }, 'The options changed after the last repair. Repair again to use them.');
-  // The button is only offered when a repair would change something: before the first one, or after an option changed.
-  const stale = () => {
-    const changed = !!entry.res && entry.repairedWith !== JSON.stringify(o);
-    note.hidden = !changed;
-    go.hidden = !!entry.res && !changed;
-  };
-  const result = el('div');
+  // A button is offered only when repairing would change something: a clean file with other options, or changed options.
   const go = el('button', { type: 'button', class: 'primary', onclick: async () => {
     if (entry.res?.edited && !(await confirm('This file has edits. Repairing again removes them. Continue?'))) return;
     await runRepair(entry);
     draw();
     result.querySelector('h3')?.focus();
-  } }, entry.res ? 'Repair again' : 'Repair');
+  } });
   const goRow = el('div', { class: 'actions' }, go);
-  w.append(el('fieldset', {}, el('legend', {}, 'Options'),
-    el('label', { class: 'optrow' }, 'Output format ', to),
+  const stale = () => {
+    const other = JSON.stringify(o) !== (entry.res ? entry.repairedWith : JSON.stringify(defaultOpts()));
+    note.hidden = !(entry.res && other);
+    go.hidden = !other;
+    go.textContent = entry.res ? 'Repair again' : 'Repair';
+  };
+  const result = el('div');
+  // What this file holds decides which options are offered.
+  const found = [...info.top_defects.map((x) => x.problem), ...(entry.res?.report.issues || []).map((x) => x.problem)];
+  const unclosed = found.some((t) => t.includes('never closed by a PRR'));
+  const unknown = (info.files || []).some((f) => Object.keys(f.record_counts).some((k) => /^\d+\.\d+$/.test(k) && k.split('.')[0] < 200));
+  const missing = [...new Set((info.files || []).flatMap((f) => f.usual_missing || []).filter((u) => u.can_add).map((u) => u.record))];
+  const options = el('details', { class: 'options-box' }, el('summary', {}, 'Repair options'),
     check('synthesise', 'Add records the file is missing (FAR, MIR, PIR, PRR, WIR, WRR, PCR, MRR)'),
-    check('dropUnclosed', 'Remove parts that never finished, instead of closing them'),
-    check('dropUnknown', 'Remove records with unknown types'),
-    check('addSummaries', 'Add summary records the file does not have (HBR, SBR, TSR), counted from its parts and results'),
-    check('addAtr', 'Add an audit record (ATR) when the file changes'),
-    el('p', { class: 'hint' }, 'The Records tab, and every later action, uses the file as repaired with these options.')),
-    note, goRow, result);
+    ...(o.dropUnclosed || unclosed ? [check('dropUnclosed', 'Remove parts that never finished, instead of closing them')] : []),
+    ...(o.dropUnknown || unknown ? [check('dropUnknown', 'Remove records with unknown types')] : []),
+    ...(o.addSummaries || missing.length ? [check('addSummaries', `Add ${listing(missing.length ? missing : ['HBR', 'SBR', 'TSR'])} records, counted from the parts and results`)] : []),
+    check('addAtr', 'Add an audit record (ATR) when the file changes'));
   const draw = () => {
     result.textContent = '';
-    go.textContent = entry.res ? 'Repair again' : 'Repair';
     if (entry.res) result.append(repairResult(entry));
+    else if (info.top_defects.length) {
+      result.append(el('ul', {}, ...info.top_defects.map((x) => el('li', {}, `${num(x.count)} × ${x.record}: ${x.problem} `, el('span', { class: 'dim' }, x.spec)))));
+    } else result.append(el('p', {}, 'No problems were found.'));
     stale();
   };
+  w.append(result, note, goRow, options);
   draw();
   return w;
 }
 
-const EXIT = ['No problems found', 'Repaired', 'Cannot be repaired'];
-
 function repairResult(entry) {
-  const { file, res, id } = entry;
+  const { res, id } = entry;
   const s = res.report.summary || {};
   const w = el('div');
-  // Summary records added because they were asked for: the file had no defect, but it did change.
+  if (res.fatal) return (w.append(el('h3', { tabindex: '-1' }, 'Cannot be repaired'), el('div', { class: 'notice' }, res.fatal)), w);
+  // Summary records added because they were asked for are named.
   const added = res.report.issues.filter((i) => i.severity === 'info' && i.action === 'synthesised' && ['HBR', 'SBR', 'TSR'].includes(i.record) && !i.edit);
-  const label = res.exit === 0 && added.length ? 'Records added' : EXIT[res.exit];
-  w.append(el('h3', { tabindex: '-1' }, 'Result'), el('div', {}, el('span', { class: `badge b${res.exit}` }, label), `${res.report.format || ''} · ${res.seconds.toFixed(2)} s`));
-  if (res.fatal) return (w.append(el('div', { class: 'notice' }, res.fatal)), w);
+  // One sentence: how many problems were put right, and how many were not.
+  const fixed = res.report.issues.filter((i) => i.severity !== 'info' && i.action !== 'left as it is' && i.action !== 'noted').length;
+  const left = stillWrong(res).length;
+  const done = [fixed ? `${plural(fixed, 'problem')} repaired.` : '', left ? `${plural(left, 'problem')} could not be repaired.` : ''].filter(Boolean).join(' ');
+  w.append(el('h3', { tabindex: '-1', class: 'result' }, done || (added.length ? 'Records added.' : 'Nothing needed to change.')));
+  if (left) w.append(el('p', { class: 'hint' }, 'The specification does not say what the right value is. If you know it, type it on the Records tab with Edit ticked.'));
   if (added.length) {
     const what = listing(added.map((i) => i.problem.match(/(\d+ [A-Z]{3})/)?.[1] || i.record));
-    w.append(el('div', { class: 'notice added' }, el('b', {}, `Added: ${what}. `),
-      'They are counted from the parts and results in this file. Download the repaired file to keep them.'));
+    w.append(el('div', { class: 'notice added' }, el('b', {}, `Added: ${what} records. `), 'They are counted from the parts and results in this file.'));
   }
-  const stat = (label, v) => el('div', {}, el('b', {}, String(v ?? 0)), el('span', {}, label));
-  w.append(el('div', { class: 'summary' }, stat('records read', s.records_read), stat('written', s.records_written),
-    stat('repaired', s.records_repaired), stat('dropped', s.records_dropped), stat('added', s.records_synthesised),
-    stat('errors', s.errors), stat('warnings', s.warnings)));
-  if (res.pieces > 1) w.append(el('div', { class: 'notice' }, `This file held ${res.pieces} files joined end to end. They are split into ${res.pieces} separate files.`));
-  const actions = el('div', { class: 'actions' });
-  for (let p = 0; p < res.pieces; p++) {
-    actions.append(el('button', { class: 'primary', type: 'button', onclick: async () => {
-      const left = leftInFile(res, p);
-      if (left.length) {
-        const list = left.slice(0, 5).map((i) => `  ${i.record}${i.field ? ' ' + i.field : ''}: ${i.problem}`).join('\n');
-        const more = left.length > 5 ? `\n  and ${left.length - 5} more` : '';
-        const what = left.length === 1 ? 'one value that breaks' : `${left.length} values that break`;
-        if (!(await confirm(`This file still has ${what} the specification:\n\n${list}${more}\n\nThe tool could not repair these, because the specification does not say what the right value is. Download the file anyway?`))) return;
-      }
-      await download({ type: 'piece', id, piece: p }, outName(file.name, res, p));
-    } }, res.pieces > 1 ? `Download file ${p + 1}` : 'Download repaired file'));
-  }
-  actions.append(el('button', { type: 'button', onclick: async () => {
-    const { text } = await ask({ type: 'text', id });
-    save(new Blob([text], { type: 'text/plain' }), stem(file.name) + '.report.txt');
-  } }, 'Report (text)'), el('button', { type: 'button', onclick: () => save(new Blob([JSON.stringify(res.report, null, 2)], { type: 'application/json' }), stem(file.name) + '.report.json') }, 'Report (JSON)'));
   if (res.edited) {
-    actions.append(el('button', { type: 'button', onclick: async () => {
-      if (!(await confirm('Undo every edit and go back to the repaired file?'))) return;
-      entry.bad = null;
-      entry.exp = null;
-      await working('Reverting the edits…', async () => Object.assign(res, await ask({ type: 'revert', id })));
-      select(id, 'Records', false);
-    } }, 'Revert all edits'));
+    w.append(el('div', { class: 'notice edited' }, 'This file has edits. The list shows the original findings, then every edit. ',
+      el('button', { type: 'button', class: 'small', onclick: async () => {
+        if (!(await confirm('Undo every edit and go back to the repaired file?'))) return;
+        entry.bad = null;
+        entry.exp = null;
+        await working('Reverting the edits…', async () => Object.assign(res, await ask({ type: 'revert', id })));
+        select(id, 'Records', false);
+      } }, 'Revert all edits')));
   }
-  w.append(actions);
-  if (res.edited) w.append(el('div', { class: 'notice edited' }, 'This file has edits. The counts above are for the edited file; the report lists the original findings, then every edit.'));
-  const sub = tabset('Repair result', ['Issues', 'Report'], 'Issues', `r${id}`, (name, panel) => {
-    if (name === 'Issues') panel.append(issuesView(res, (p, i, field) => { entry.q = { kind: '', text: '' }; entry.pos = { piece: p, from: Math.floor(i / 50) * 50 }; entry.focus = { piece: p, index: i, field }; entry.show('Records'); }));
-    else panel.append(reportView(id, res));
-  });
-  w.append(sub.list, sub.panel);
-  sub.start();
+  w.append(issuesView(res, (p, i, field) => { entry.q = { kind: '', text: '' }; entry.pos = { piece: p, from: Math.floor(i / 50) * 50 }; entry.focus = { piece: p, index: i, field }; entry.original = false; entry.show('Records'); }));
   return w;
 }
+
+// The report's words for what was done, as words for a person.
+const DONE = { synthesised: 'added', defaulted: 'set to a default', dropped: 'removed', truncated: 'shortened', placeholder: 'placeholder written',
+  derived: 'worked out', 'left as it is': 'not repaired', 'edited by you': 'edited', 'deleted by you': 'deleted' };
 
 function issuesView(res, goto) {
   const issues = res.report.issues;
@@ -927,49 +979,66 @@ function issuesView(res, goto) {
     const rows = issues.filter((i) => (sev.value === 'all' || i.severity === sev.value) && (!t || JSON.stringify(i).toLowerCase().includes(t)));
     count.textContent = `${rows.length} of ${issues.length}`;
     for (const i of rows.slice(0, 1000)) {
-      tb.append(el('tr', {}, el('td', { class: `sev-${i.severity}` }, i.severity), el('td', { class: 'mono' }, i.at == null ? '–' : String(i.at) + (anyEdit && !i.edit ? ' (original)' : '')),
-        el('td', {}, i.piece == null ? i.record + (i.field ? ' · ' + i.field : '') : el('button', { type: 'button', class: 'link', title: 'Show this record', onclick: () => goto(i.piece, i.index, i.field) }, `${i.record}${i.field ? ' · ' + i.field : ''} #${i.index + 1}`)), el('td', { class: 'spec' }, i.spec),
-        el('td', {}, i.problem + (i.detail ? ` (${i.detail})` : '')), el('td', {}, i.action)));
+      const where = [i.spec, i.at == null ? '' : `position ${i.at}${anyEdit && !i.edit ? ' (original)' : ''}`].filter(Boolean).join(' · ');
+      tb.append(el('tr', {}, el('td', { class: `sev-${i.severity}` }, i.severity),
+        el('td', {}, i.piece == null ? i.record + (i.field ? ' · ' + i.field : '') : el('button', { type: 'button', class: 'link', title: 'Show this record', onclick: () => goto(i.piece, i.index, i.field) }, `${i.record}${i.field ? ' · ' + i.field : ''} #${i.index + 1}`)),
+        el('td', {}, i.problem + (i.detail ? ` (${i.detail})` : ''), el('small', { class: 'dim where' }, where)), el('td', {}, DONE[i.action] || i.action)));
     }
-    if (rows.length > 1000) tb.append(el('tr', {}, el('td', { colspan: '6', class: 'dim' }, `Showing the first 1000. Narrow the search, or download the report for all ${rows.length}.`)));
+    if (rows.length > 1000) tb.append(el('tr', {}, el('td', { colspan: '4', class: 'dim' }, `Showing the first 1000. Narrow the search, or download the report for all ${rows.length}.`)));
   };
   sev.addEventListener('change', draw);
   q.addEventListener('input', draw);
-  wrap.append(el('div', { class: 'filters' }, sev, q, count),
+  wrap.append(el('div', { class: 'filters' }, picker(sev), q, count),
     el('div', { class: 'scroll tall', role: 'region', 'aria-label': 'Issues', tabindex: '0' },
-      el('table', { class: 'issues' }, el('thead', {}, el('tr', {}, ...['Severity', 'At', 'Record · field', 'Spec', 'Problem', 'Action'].map((h) => el('th', { scope: 'col' }, h)))), tb)));
+      el('table', { class: 'issues' }, el('thead', {}, el('tr', {}, ...['Severity', 'Record', 'Problem', 'What was done'].map((h) => el('th', { scope: 'col' }, h)))), tb)));
   draw();
   return wrap;
 }
 
-function reportView(id, res) {
-  const wrap = el('div');
+// The summary of the file and the report of the repair, on the page, as text or JSON, to copy or save.
+function reportTab(entry, panel, live) {
+  const { id, file, info } = entry;
+  const readable = info.exit_code !== 2;
+  entry.report ??= { which: 'summary', as: 'text' };
+  const pick = entry.report;
+  if (!readable) pick.which = 'summary';
   const pre = el('pre');
   pre.tabIndex = 0;
-  const kind = el('select', { 'aria-label': 'Report format' }, el('option', { value: 'text' }, 'Text'), el('option', { value: 'json' }, 'JSON'));
-  const status = el('span', { class: 'dim', role: 'status' });
-  const cache = {};
+  const said = el('span', { class: 'dim', role: 'status' });
   const get = async () => {
-    if (kind.value === 'json') return (cache.json ??= JSON.stringify(res.report, null, 2));
-    return (cache.text ??= (await ask({ type: 'text', id })).text);
+    if (pick.which === 'summary') return pick.as === 'json' ? JSON.stringify(info, null, 2) : entry.text;
+    if (!entry.res) await runRepair(entry);
+    if (pick.as === 'json') return JSON.stringify(entry.res.report, null, 2);
+    return entry.res.fatal || (await ask({ type: 'text', id })).text;
   };
-  const show = async () => { status.textContent = ''; pre.textContent = await get(); };
+  let seq = 0;
+  const show = async () => {
+    const mine = ++seq;
+    said.textContent = '';
+    const text = await get();
+    if (mine === seq && live()) pre.textContent = text;
+  };
   const copy = el('button', { type: 'button', onclick: async () => {
     try {
-      await navigator.clipboard.writeText(await get());
-      status.textContent = 'Copied.';
+      await navigator.clipboard.writeText(pre.textContent);
+      said.textContent = 'Copied.';
     } catch {
       const r = document.createRange();
       r.selectNodeContents(pre);
       getSelection().removeAllRanges();
       getSelection().addRange(r);
-      status.textContent = 'Selected. Press Ctrl+C (or Cmd+C) to copy.';
+      said.textContent = 'Selected. Press Ctrl+C (or Cmd+C) to copy.';
     }
   } }, 'Copy');
-  kind.onchange = show;
-  wrap.append(el('div', { class: 'pager' }, kind, copy, status), pre);
+  const keep = el('button', { type: 'button', onclick: () => {
+    const json = pick.as === 'json';
+    save(new Blob([pre.textContent], { type: json ? 'application/json' : 'text/plain' }), `${stem(file.name)}.${pick.which}.${json ? 'json' : 'txt'}`);
+  } }, 'Save file');
+  panel.append(el('div', { class: 'pager' },
+    ...(readable ? [segmented('Which report', [['summary', 'Summary'], ['report', 'Repair report']], pick.which, (k) => { pick.which = k; show(); })] : []),
+    segmented('Format', [['text', 'Text'], ['json', 'JSON']], pick.as, (k) => { pick.as = k; show(); }),
+    el('span', { class: 'grow' }), said, copy, keep), pre);
   show();
-  return wrap;
 }
 
 // ---- records and the editor -------------------------------------------------------------------------------------
@@ -1027,6 +1096,10 @@ function recordsView(id, entry) {
     errs.append(el('b', {}, 'The change was not made. '), ...text.split('\n').map((l) => el('div', {}, l)));
     errs.scrollIntoView({ block: 'nearest' });
   };
+  const goTo = el('label', {}, 'Go to ', jump);
+  // The key is shown only where something on the page is marked.
+  const legend = el('span', { class: 'hint legend', hidden: '' }, 'Key: ', el('span', { class: 'mk' }, 'repaired'),
+    ' (a placeholder is not a measurement) ', el('span', { class: 'mk me' }, 'edited'));
   const ctx = {
     get editing() { return entry.editing && !tooBig; },
     get piece() { return piece; },
@@ -1061,6 +1134,8 @@ function recordsView(id, entry) {
     next.disabled = from + PAGE >= data.total;
     ctx.inSearch = on;
     for (const r of data.records) list.append(recordView(r, ctx));
+    legend.hidden = !list.querySelector('.mk');
+    prev.hidden = next.hidden = goTo.hidden = data.total <= PAGE;
     if (on && q.text.trim()) highlight(list, q.text);
     // The field an issue is about stays outlined while the view is drawn again, for instance when Edit is switched.
     if (entry.bad && entry.bad.piece === piece && !entry.focus) {
@@ -1112,11 +1187,9 @@ function recordsView(id, entry) {
   finder.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(timer); search(); } else if (e.key === 'Escape' && finder.value) { finder.value = ''; search(); } });
   clear.onclick = () => { finder.value = ''; kindSel.value = ''; search(); };
   clear.hidden = !searching();
-  wrap.append(el('p', { class: 'hint legend' }, 'Showing the repaired file. Key: ', el('span', { class: 'mk' }, 'written by the tool'),
-    ' (the note says what it is; a placeholder is not a measurement), ', el('span', { class: 'mk me' }, 'changed by you'), '.'),
-    el('div', { class: 'bar' },
-      el('div', { class: 'pager' }, ...(sel ? [sel] : []), prev, next, info, el('span', { class: 'grow' }), editLabel, el('label', {}, hide, ' Hide missing fields'), el('label', {}, 'Go to ', jump)),
-      el('div', { class: 'pager' }, kindSel, finder, clear)),
+  wrap.append(el('div', { class: 'bar' },
+    el('div', { class: 'pager' }, ...(sel ? [picker(sel)] : []), picker(kindSel), finder, clear, el('span', { class: 'grow' }), editLabel, el('label', {}, hide, ' Hide missing fields')),
+    el('div', { class: 'pager' }, info, prev, next, goTo, legend)),
     errs, list);
   loadTypes();
   load();
@@ -1145,7 +1218,7 @@ function highlight(root, text) {
 
 function recordView(r, ctx) {
   const head = el('div', { class: 'head' }, el('span', { class: 'name' }, r.name), el('span', { class: 'meta' }, `#${r.i + 1}`),
-    r.synth ? el('span', { class: 'mk' }, 'added by the tool') : '', r.mark ? el('span', { class: 'mk' }, r.mark) : '');
+    r.synth ? el('span', { class: 'mk' }, 'added') : '', r.mark ? el('span', { class: 'mk' }, r.mark) : '');
   const card = el('div', { class: 'rec', 'data-i': String(r.i) }, head);
   if (ctx.editing) {
     const b = el('button', { type: 'button', class: 'small' }, 'Delete record');
@@ -1178,9 +1251,12 @@ function fieldCell(r, f, ctx, card) {
     cell.classList.add('ro');
     return cell;
   }
-  const edit = el('button', { type: 'button', class: 'pencil', 'aria-label': `Edit ${f.n}` }, '✎');
+  // In edit mode the value itself is the button.
+  const value = cell.lastChild;
+  const edit = el('button', { type: 'button', class: 'val', 'aria-label': `Edit ${f.n}`, title: 'Click to change' });
+  value.replaceWith(edit);
+  edit.append(value);
   edit.onclick = () => openEditor(cell, r, f, ctx);
-  cell.append(' ', edit);
   return cell;
 }
 

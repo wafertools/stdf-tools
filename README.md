@@ -1,22 +1,30 @@
 # stdf-tools
 
-Tools for STDF and ATDF test data files: inspect a file, repair incomplete or invalid ones with a report of what was wrong,
-and convert between the two formats. The program was first released as `stdf-repair`; that command still works and is the
-same program.
+Tools for STDF and ATDF test data files, as a command-line program, a web page and a desktop app:
+
+- **Inspect:** whether a file is valid, what is wrong with it, and what it holds: lot, wafers, bins and tests.
+- **Repair:** fix incomplete or invalid files, with a report of every problem and what was done.
+- **Convert:** STDF to ATDF and back.
+- **Export:** parts, test results, bins, wafers and lots as CSV tables.
+- **Split and merge:** one complete file for each wafer or test head, or the files of one lot as one file.
+- **Records:** read, search and edit records one by one (web page and desktop app).
+
+Use it in your browser at <https://wafertools.github.io/stdf-tools/>: files are read on your computer and are never
+uploaded. See [In the browser](#in-the-browser) and [Desktop app](#desktop-app).
+
+On the command line:
 
 ```
 stdf-tools inspect in.stdf
-stdf-tools repair in.stdf -o out.stdf
-```
-
-Use it in your browser at <https://wafertools.github.io/stdf-tools/>: files are read on your computer and are never
-uploaded. See [In the browser](#in-the-browser).
-
-```
-stdf-tools in.stdf -o out.stdf --report report.txt
-stdf-tools lot1.stdf lot2.atdf.gz -o fixed/ -j 8
+stdf-tools repair in.stdf -o out.stdf --report report.txt
+stdf-tools lot1.stdf lot2.atdf.gz -o fixed/ -j 8          # no command means repair
 stdf-tools in.atdf --to stdf -o out.stdf
+stdf-tools export lot.stdf -o tables/
+stdf-tools split lot.stdf -o wafers/
+stdf-tools merge wafers/*.stdf -o lot.stdf
 ```
+
+The program was first released as `stdf-repair`; that command still works and is the same program.
 
 Every check, default and repair follows a section of the specifications. The report names that section for each defect,
 so nothing in the tool is a guess about what a file "should" contain.
@@ -71,8 +79,11 @@ spec section, problem and the action taken. Severity is `error`, `warning` or `i
 | Exit code | Meaning                                   |
 | --------- | ----------------------------------------- |
 | 0         | The file was clean                        |
-| 1         | The file was repaired                     |
+| 1         | Something was repaired or flagged         |
 | 2         | The file could not be recovered           |
+
+A wrong value is left as it is when the specification does not say what the right value is (for example a HARD_BIN above
+32767). The summary line then reads `not fully repaired` and says how many problems could not be repaired.
 
 With several inputs the exit code is the highest of them. `--dry-run` reports without writing.
 
@@ -108,8 +119,8 @@ stdf-tools inspect lot1.stdf
 stdf-tools inspect lot1.stdf lot2.atdf.gz --json
 ```
 
-The summary gives the format, byte order and size; whether the file is clean, repairable or unrecoverable, with the most
-common defects and their spec sections; the lot, part type, job, tester and times; counts of each record type; parts,
+The summary gives the format, byte order and size; whether the file is clean, repairable, not fully repairable (a wrong value that the
+specification gives no replacement for) or unrecoverable, with the most common defects and their spec sections; the lot, part type, job, tester and times; counts of each record type; parts,
 good and failed, on how many heads and sites; a table of wafers; the hard and soft bins with their names; and how many
 tests have limits and units.
 
@@ -134,8 +145,8 @@ HBR, SBR and TSR can be added with `stdf-tools repair --add-summaries`. They are
   is marked not stated.
 
 A record type the file already has, even for only some bins or tests, is left as it is. The other items cannot be added,
-because the file holds no data to fill them in. On the web page, Inspect shows the same list with a button that adds
-what it can, and the Repair tab has the option.
+because the file holds no data to fill them in. On the web page, Overview shows the same list with a button that adds
+what it can; the Problems tab has the same option under Repair options.
 
 ## Exporting tables
 
@@ -190,9 +201,11 @@ for the parts it holds.
 - **Inputs:** zip archives and compressed files work as for the other commands. Several STDF and ATDF files may be mixed;
   the output is in the first file's format unless `--to` says otherwise.
 
-The page has a **Split** tab for each file and a **Merge…** button above the file list.
+On the web page, Split is on each file's **Export** tab, and **Merge…** is above the file list.
 
-The page offers the same fifteen colour themes as tsmap, and Auto, which follows the system. The choice is kept in the browser. The colours are all in `web/themes.css`, and `tests/web/themes.test.mjs` measures every theme's text, accent, status and border colours against WCAG 2.1 AA.
+## Themes
+
+The web page and the desktop app offer the same fifteen colour themes as tsmap, and Auto, which follows the system. The choice is kept in the browser. The colours are all in `web/themes.css`, and `tests/web/themes.test.mjs` measures every theme's text, accent, status and border colours against WCAG 2.1 AA.
 
 ## Several files in one
 
@@ -203,9 +216,19 @@ input, with an info line where each file starts.
 
 ## In the browser
 
-The `web/` folder is a page that runs the same repair in your browser through WebAssembly. Files are read on your
-computer and are never uploaded. It shows the summary, every issue (each with a link to its record), the records with the values the tool wrote
-highlighted, and the original file, and it downloads the repaired files (as a zip when there are several).
+The `web/` folder is a page that runs the same engine in your browser through WebAssembly. Files are read on your
+computer and are never uploaded. Open or drop one or more files. A damaged file is repaired as it opens, the file you
+gave is not changed, and files that were joined end to end are separated. Each file has these tabs:
+
+| Tab      | What it shows                                                                                        |
+| -------- | ---------------------------------------------------------------------------------------------------- |
+| Overview | The health of the file, part and good counts, the lot, wafers and bins                               |
+| Problems | Every problem with what was done, a link to its record, and the repair options that apply to the file |
+| Records  | The records, with repaired values marked; search them, compare with the original, and edit values    |
+| Export   | Download the file as STDF or ATDF, CSV tables, and split by wafer or test head                       |
+| Report   | The summary or the repair report, as text or JSON, to copy or save                                   |
+
+To run the page on your own computer:
 
 ```
 wasm-pack build -t web --release --out-dir web/pkg --no-default-features --features wasm

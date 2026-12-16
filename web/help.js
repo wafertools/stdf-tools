@@ -100,8 +100,8 @@ function dialog(title, wide, ...kids) {
   return d;
 }
 
-// The guide is one page, `help.html`, read here without leaving the app. `section` is the id to open at.
-export async function openGuide(section) {
+// The guide is one page, `help.html`, read here without leaving the app.
+async function openGuide() {
   let main;
   try {
     const res = await fetch(GUIDE);
@@ -128,7 +128,6 @@ export async function openGuide(section) {
     e.preventDefault();
     show(a.getAttribute('href').slice(1));
   });
-  if (section) show(section);
 }
 
 const system = () => [`System: ${navigator.userAgent}`, `Engine: ${app.desktop ? 'native (desktop app)' : 'WebAssembly (browser)'}`];

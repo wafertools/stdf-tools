@@ -27,11 +27,12 @@
 <nav aria-label="Contents">
   <ul>
     <li><a href="#files">Opening files</a></li>
-    <li><a href="#inspect">Inspect</a></li>
-    <li><a href="#repair">Repair</a></li>
+    <li><a href="#inspect">Overview</a></li>
+    <li><a href="#repair">Problems and repair</a></li>
     <li><a href="#records">Records and editing</a></li>
     <li><a href="#export">Export</a></li>
     <li><a href="#split">Split</a></li>
+    <li><a href="#report">Report</a></li>
     <li><a href="#merge">Merge</a></li>
     <li><a href="#desktop">Desktop app</a></li>
     <li><a href="#limits">Limits and privacy</a></li>
@@ -44,31 +45,37 @@
 <p>Drop files on the page, or click the box to choose them. stdf-tools reads STDF (V4 and V4-2007, either byte order)
 and ATDF. Compressed files (.gz, .bz2) are opened as they are. In a zip archive, each STDF or ATDF file becomes a file
 of its own.</p>
-<p>Use <b>Add files</b> to open more, and <b>Start again</b> to clear the list. Your own files are never changed: every
+<p>Use <b>Add files</b> to open more, and <b>Remove all</b> to clear the list. Your own files are never changed: every
 result is a new file that you download.</p>
-<p>A file that holds several files joined end to end is split into separate results.</p>
+<p>A file that holds several complete files joined end to end is separated as it is opened. Download them together from
+the top of the file, or one at a time under <b>Export</b>.</p>
+<p>A damaged file is repaired as it is opened. The repair is a copy, so your own file is not changed. The top of each
+file shows its name and state, and <b>Download repaired file</b> when there is a changed copy to keep.</p>
 </section>
 
 <section id="inspect">
-<h2>Inspect</h2>
-<p>Inspect shows what a file holds, without changing it: its health, lot and tester details, parts and yield, wafers,
-bins and tests. Counts are measured from the records. Where the file states a different count, both are shown.</p>
-<p>The health is one of:</p>
+<h2>Overview</h2>
+<p>Overview shows what a file holds, without changing it: its health, lot and tester details, parts and yield, wafers,
+bins and tests. Counts are measured from the records. Where the file states a different count, the card says so. These
+details describe the file as you gave it.</p>
+<p>The state is one of:</p>
 <ul>
   <li><b>Clean:</b> the file follows the specification.</li>
-  <li><b>Repairable:</b> something is wrong, and Repair can produce a valid file.</li>
+  <li><b>Repaired:</b> something was wrong, and there is a valid copy to download.</li>
+  <li><b>Not fully repaired:</b> a value is wrong and the specification does not say what it should be. Type it on the
+  Records tab if you know it.</li>
+  <li><b>Edited:</b> you have changed values, and there is a copy to download.</li>
   <li><b>Unreadable:</b> the file cannot be recovered.</li>
 </ul>
-<p>Inspect also lists what most files hold but this one does not, such as bin and test summary records. The
-specification does not require them, so they do not change the health. Where they can be counted from the file's own
-parts and results, a button adds them.</p>
-<p>The summary can be downloaded as text or JSON.</p>
+<p><b>Not in this file (optional)</b> lists what most files hold but this one does not, such as bin and test summary
+records. The specification does not require them. Where they can be counted from the file's own parts and results, a
+button adds them.</p>
 </section>
 
 <section id="repair">
-<h2>Repair</h2>
-<p>Repair writes a new, valid file and a report. The report lists every change, with the section of the specification
-it follows.</p>
+<h2>Problems and repair</h2>
+<p>Problems lists what was wrong and what was done about it, with the section of the specification each repair follows.
+To repair in another way, change the choices under <b>Repair options</b> and repair again.</p>
 <p>It mends damaged record lengths and cut-off files, values that break the rules, and missing structure: the first and
 last records, part and wafer pairs, and the part counts.</p>
 <h3>Placeholders are not measurements</h3>
@@ -76,9 +83,6 @@ last records, part and wafer pairs, and the part counts.</p>
 bin), a placeholder is written and the report says <b>placeholder</b>. Do not read a placeholder as a real value.</p>
 <h3>Options</h3>
 <ul>
-  <li><b>Input format:</b> normally decided from the content.</li>
-  <li><b>Convert to:</b> keep the input's format, or write STDF or ATDF. Some records exist only in STDF V4-2007; they
-  are left out of ATDF, and the report says so.</li>
   <li><b>Add records the file is missing:</b> adds those the specification requires.</li>
   <li><b>Remove parts that never finished:</b> drops them, instead of closing them with a placeholder.</li>
   <li><b>Remove records with unknown types:</b> drops them, instead of keeping them as they are.</li>
@@ -90,15 +94,15 @@ bin), a placeholder is written and the report says <b>placeholder</b>. Do not re
 
 <section id="records">
 <h2>Records and editing</h2>
-<p>Records shows the repaired file record by record. Values that the repair wrote are highlighted. The <b>Original</b>
-tab shows the file as you gave it.</p>
+<p>Records shows the current file record by record: repaired, with your edits. Values that the repair wrote are
+highlighted. <b>Original file</b> shows the file as you gave it.</p>
 <h3>Searching</h3>
 <p>Choose a record type, or type text to find it in field names and values. Flag bytes are found by their meaning, so
 <code>timeout</code> finds those with that bit set. <code>FIELD=value</code> looks in that field only, for example
 <code>HARD_BIN=40000</code>. <b>Show in context</b> opens the full list at a match. A search stops at 10,000 matches.</p>
 <h3>Editing</h3>
 <ul>
-  <li>Tick <b>Edit</b>, click the pencil beside a value, type the new value and press Enter. The value is checked against
+  <li>Tick <b>Edit</b>, click a value, type the new value and press Enter. The value is checked against
   the specification, and the file is checked again.</li>
   <li><b>Set to missing</b> writes the specification's missing value, for fields that may be missing.</li>
   <li>Lists are typed with commas, such as <code>1, 2, 3</code>.</li>
@@ -111,7 +115,9 @@ tab shows the file as you gave it.</p>
 
 <section id="export">
 <h2>Export</h2>
-<p>Export makes CSV tables for a spreadsheet, a database or a script, from the repaired file.</p>
+<p>Export gives you the repaired file, as STDF or ATDF, and CSV tables for a spreadsheet, a database or a script. Some
+records exist only in STDF V4-2007; they are left out of ATDF, and the report says so.</p>
+<p>Each table can be previewed or downloaded, or all of them downloaded as a zip file.</p>
 <table>
   <thead><tr><th>Table</th><th>One row for each</th></tr></thead>
   <tbody>
@@ -128,9 +134,17 @@ is an empty cell. Times are the tester's local time.</p>
 
 <section id="split">
 <h2>Split</h2>
-<p>Split makes one complete, valid file for each wafer, or for each test head. Part and bin counts are counted again
-for each file. A wafer's test statistics cannot be worked out from the lot's totals, so test summary records keep their
-names but hold no statistics.</p>
+<p>Under <b>Export</b>, Split makes one complete, valid file for each wafer, or for each test head. It is offered when
+there is more than one of them. It starts from your original file, repaired with the default options; edits are not
+used.</p>
+<p>Part and bin counts are counted again for each file. A wafer's test statistics cannot be worked out from the lot's
+totals, so test summary records keep their names but hold no statistics.</p>
+</section>
+
+<section id="report">
+<h2>Report</h2>
+<p>Report shows the summary of the file, or the report of the repair with every change, as text or JSON. <b>Copy</b> it
+or <b>Save file</b>.</p>
 </section>
 
 <section id="merge">

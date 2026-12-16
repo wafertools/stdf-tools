@@ -403,6 +403,7 @@ pub fn inspect(name: &str, data: &[u8], format: &str) -> Inspected {
             files: Vec::new(),
             errors: 1,
             warnings: 0,
+            not_repaired: 0,
             top_defects: Vec::new(),
             exit_code: 2,
             fatal: Some(format!("cannot decompress: {e}")),

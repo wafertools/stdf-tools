@@ -92,3 +92,19 @@ fn json_is_balanced_and_names_its_keys() {
         assert!(j.contains("\"exit_code\""));
     }
 }
+
+#[test]
+fn a_value_that_cannot_be_repaired_is_said() {
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_stdf-tools")).args(args).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/input/bad_bin.stdf");
+    let seen = run(&["inspect", file]);
+    assert!(seen.contains("health: not fully repairable: 1 error(s), 0 warning(s), 1 of them cannot be repaired"), "{seen}");
+    assert!(seen.contains("next: correct the value by hand"), "{seen}");
+    let done = run(&["repair", file, "--dry-run", "-q"]);
+    assert!(done.contains(": not fully repaired - ") && done.contains("; 1 could not be repaired"), "{done}");
+    let fixed = run(&["repair", concat!(env!("CARGO_MANIFEST_DIR"), "/examples/input/drop_MRR.stdf"), "--dry-run", "-q"]);
+    assert!(fixed.contains(": repaired - "), "{fixed}");
+}

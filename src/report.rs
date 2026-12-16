@@ -150,6 +150,11 @@ impl Report {
         self.issues.iter().filter(|i| i.severity == s).count()
     }
 
+    /// Problems still in the repaired file, because the specification does not say what the right value is.
+    pub fn not_repaired(&self) -> usize {
+        self.issues.iter().filter(|i| i.action == Action::Kept && i.severity != Severity::Info).count()
+    }
+
     /// 0 clean, 1 something was repaired or flagged, 2 could not recover.
     pub fn exit_code(&self) -> i32 {
         if self.fatal.is_some() {

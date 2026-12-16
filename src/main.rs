@@ -185,11 +185,13 @@ fn run_one(a: &Args, many: bool, input: &Source) -> (i32, String, String) {
         let _ = std::fs::write(p, out.report.to_json());
     }
     let r = &out.report;
+    let left = r.not_repaired();
     let line = format!(
         "{}: {} - {} records read, {} repaired, {} dropped, {} synthesised; {} error, {} warning",
         input.label,
         match code {
             0 => "clean",
+            1 if left > 0 => "not fully repaired",
             1 => "repaired",
             _ => "unrecoverable",
         },
@@ -199,7 +201,8 @@ fn run_one(a: &Args, many: bool, input: &Source) -> (i32, String, String) {
         r.records_synthesised,
         r.count(stdf_tools::report::Severity::Error),
         r.count(stdf_tools::report::Severity::Warning)
-    ) + &if out.pieces.len() > 1 { format!("; split into {} files", out.pieces.len()) } else { String::new() };
+    ) + &if left > 0 { format!("; {left} could not be repaired") } else { String::new() }
+        + &if out.pieces.len() > 1 { format!("; split into {} files", out.pieces.len()) } else { String::new() };
     (code, line, text)
 }
 
