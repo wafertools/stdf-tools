@@ -1100,6 +1100,9 @@ function recordsView(id, entry) {
   // The key is shown only where something on the page is marked.
   const legend = el('span', { class: 'hint legend', hidden: '' }, 'Key: ', el('span', { class: 'mk' }, 'repaired'),
     ' (a placeholder is not a measurement) ', el('span', { class: 'mk me' }, 'edited'));
+  // Records are shown as the file is written, until the switch says otherwise.
+  const atdf = () => (entry.view ?? (res.ext === 'atdf' ? 'atdf' : 'stdf')) === 'atdf';
+  const views = segmented('Show fields as', [['atdf', 'ATDF'], ['stdf', 'STDF']], atdf() ? 'atdf' : 'stdf', (k) => { entry.view = k; keepPlace(); load(); });
   const ctx = {
     get editing() { return entry.editing && !tooBig; },
     get piece() { return piece; },
@@ -1118,10 +1121,11 @@ function recordsView(id, entry) {
   const load = async () => {
     const mine = ++seq;
     const on = searching();
+    const view = atdf() ? 'atdf' : 'stdf';
     info.textContent = on ? 'Searching…' : 'Loading…';
     prev.disabled = next.disabled = true;
-    const res = on ? await ask({ type: 'found', id, piece, kind: q.kind, text: q.text, from, count: PAGE, edit: ctx.editing })
-      : await ask({ type: 'records', id, piece, from, count: PAGE, edit: ctx.editing });
+    const res = on ? await ask({ type: 'found', id, piece, kind: q.kind, text: q.text, from, count: PAGE, edit: ctx.editing, view })
+      : await ask({ type: 'records', id, piece, from, count: PAGE, edit: ctx.editing, view });
     if (mine !== seq) return; // a newer request has been made since
     const { data } = res;
     entry.pos = { piece, from };
@@ -1136,11 +1140,11 @@ function recordsView(id, entry) {
     for (const r of data.records) list.append(recordView(r, ctx));
     legend.hidden = !list.querySelector('.mk');
     prev.hidden = next.hidden = goTo.hidden = data.total <= PAGE;
-    if (on && q.text.trim()) highlight(list, q.text);
+    if (on && q.text.trim()) highlight(list, q.text, view === 'atdf');
     // The field an issue is about stays outlined while the view is drawn again, for instance when Edit is switched.
     if (entry.bad && entry.bad.piece === piece && !entry.focus) {
       const c = list.querySelector(`[data-i="${entry.bad.index}"]`);
-      const s = c && [...c.querySelectorAll('.fields > span')].find((x) => x.dataset.f === entry.bad.field);
+      const s = c && fieldIn(c, entry.bad.field);
       if (s) s.classList.add('bad');
     }
     if (entry.focus) {
@@ -1151,7 +1155,7 @@ function recordsView(id, entry) {
       if (card) {
         card.classList.add('flash');
         // The field the issue is about is outlined, and the page is scrolled so that it is in view.
-        const cell = f.field ? [...card.querySelectorAll('.fields > span')].find((s) => s.dataset.f === f.field) : null;
+        const cell = f.field ? fieldIn(card, f.field) : null;
         if (cell) cell.classList.add('bad');
         (cell || card).scrollIntoView({ block: 'center' });
       }
@@ -1188,7 +1192,7 @@ function recordsView(id, entry) {
   clear.onclick = () => { finder.value = ''; kindSel.value = ''; search(); };
   clear.hidden = !searching();
   wrap.append(el('div', { class: 'bar' },
-    el('div', { class: 'pager' }, ...(sel ? [picker(sel)] : []), picker(kindSel), finder, clear, el('span', { class: 'grow' }), editLabel, el('label', {}, hide, ' Hide missing fields')),
+    el('div', { class: 'pager' }, ...(sel ? [picker(sel)] : []), picker(kindSel), finder, clear, el('span', { class: 'grow' }), el('span', { class: 'views' }, el('span', { 'aria-hidden': 'true' }, 'Show as'), views), editLabel, el('label', {}, hide, ' Hide missing fields')),
     el('div', { class: 'pager' }, info, prev, next, goTo, legend)),
     errs, list);
   loadTypes();
@@ -1197,8 +1201,14 @@ function recordsView(id, entry) {
 }
 
 // Wrap each match of the search text in <mark>, in the field names and values of the records shown.
-function highlight(root, text) {
-  const t = text.includes('=') && !/\s/.test(text.split('=')[0]) ? text.split('=').slice(1).join('=').trim() : text.trim();
+// The cell of a card that holds a field, by its name in either format.
+function fieldIn(card, name) {
+  const cells = [...card.querySelectorAll('.fields > span')];
+  return cells.find((s) => s.dataset.f === name) || cells.find((s) => JSON.parse(s.dataset.alias || '[]').includes(name)) || null;
+}
+
+function highlight(root, text, atdf) {
+  const t = text.includes('=') && (atdf || !/\s/.test(text.split('=')[0])) ? text.split('=').slice(1).join('=').trim() : text.trim();
   if (!t) return;
   const low = t.toLowerCase();
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.parentElement.closest('.fields') && !n.parentElement.closest('button, input') && n.nodeValue.toLowerCase().includes(low) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT) });
@@ -1231,9 +1241,11 @@ function recordView(r, ctx) {
     head.append(...(ctx.editing ? [] : [el('span', { class: 'grow' })]), where);
   }
   if (r.raw) { card.append(el('div', { class: 'dim' }, r.raw)); return card; }
+  if (r.noatdf) card.append(el('div', { class: 'hint' }, 'ATDF has no form for this record.'));
   const fields = el('div', { class: 'fields' });
   for (const f of r.fields || []) {
-    if (hideMissing && (f.omitted || f.missing)) continue;
+    // A blank ATDF field that carries a mark is what the mark is about, so it stays.
+    if (hideMissing && (f.omitted || f.missing) && !(r.atdf && f.mark)) continue;
     fields.append(fieldCell(r, f, ctx, card));
   }
   card.append(fields);
@@ -1241,8 +1253,9 @@ function recordView(r, ctx) {
 }
 
 function fieldCell(r, f, ctx, card) {
-  const plain = f.omitted ? el('span', { class: 'dim' }, 'not present') : f.missing ? el('span', { class: 'dim' }, 'missing') : f.t ? el('span', { class: 'mono', title: `${f.v} seconds since 1 January 1970, in the tester's local time` }, f.t, el('span', { class: 'dim' }, ` (${f.v})`)) : el('span', { class: 'mono' }, f.v, ...(f.d ? [el('span', { class: 'dim' }, ` (${f.d})`)] : []));
+  const plain = f.omitted ? el('span', { class: 'dim' }, 'not present') : f.missing ? el('span', { class: 'dim' }, r.atdf ? 'blank' : 'missing') : f.t ? el('span', { class: 'mono', title: `${f.v} seconds since 1 January 1970, in the tester's local time` }, f.t, el('span', { class: 'dim' }, ` (${f.v})`)) : el('span', { class: 'mono' }, f.v, ...(f.d ? [el('span', { class: 'dim' }, ` (${f.d})`)] : []));
   const cell = el('span', { title: `${f.n}${f.mark ? ' – ' + f.mark : ''}`, 'data-f': f.n }, el('i', {}, f.n + ' '));
+  if (f.alias) cell.dataset.alias = JSON.stringify(f.alias);
   if (f.mark) cell.append(el('span', { class: 'mk' + (f.mark.startsWith('edited') ? ' me' : '') }, plain, ` (${f.mark})`));
   else cell.append(plain);
   if (!ctx.editing) return cell;
@@ -1261,6 +1274,8 @@ function fieldCell(r, f, ctx, card) {
 }
 
 function openEditor(cell, r, f, ctx) {
+  // An ATDF field takes the text an ATDF file would hold; blank is how it says nothing is there.
+  const save = r.atdf ? 'atdf' : 'set';
   const input = el('input', { type: 'text', value: f.missing || f.omitted ? '' : (f.t || f.v), 'aria-label': `New value for ${f.n}`, class: 'edit-in' });
   const hint = el('div', { class: 'hint' }, f.h || '');
   const err = el('div', { class: 'err', role: 'alert' });
@@ -1282,10 +1297,10 @@ function openEditor(cell, r, f, ctx) {
   };
   const cancel = () => box.replaceWith(cell);
   buttons.append(
-    el('button', { type: 'button', class: 'primary small', onclick: () => send('set') }, 'Save'),
+    el('button', { type: 'button', class: 'primary small', onclick: () => send(save) }, 'Save'),
     ...(f.opt ? [el('button', { type: 'button', class: 'small', onclick: () => send('missing') }, 'Set to missing')] : []),
     el('button', { type: 'button', class: 'small', onclick: cancel }, 'Cancel'));
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send('set'); } else if (e.key === 'Escape') cancel(); });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send(save); } else if (e.key === 'Escape') cancel(); });
   // A flag byte: one tick box per bit, named as in the specification. The text box and the tick boxes follow each other.
   let ticks = null;
   if (f.bits) {

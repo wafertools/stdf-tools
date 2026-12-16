@@ -118,7 +118,7 @@ impl Session {
                 Ok(reply)
             }
             "records" => {
-                let j = self.result(id)?.records_json(m.num("piece"), m.num("from"), m.num("count"), m.flag("edit"));
+                let j = self.result(id)?.records_json(m.num("piece"), m.num("from"), m.num("count"), m.flag("edit"), m.str("view") == "atdf");
                 Ok(Reply::text(format!("{{\"type\":\"records\",\"data\":{j}}}")))
             }
             "types" => {
@@ -127,8 +127,8 @@ impl Session {
             }
             "found" => {
                 let r = self.result_mut(id)?;
-                let s = parsed(&r.search(m.num("piece"), m.str("kind"), m.str("text")));
-                let j = r.found_json(m.num("piece"), m.num("from"), m.num("count"), m.flag("edit"));
+                let s = parsed(&r.search(m.num("piece"), m.str("kind"), m.str("text"), m.str("view") == "atdf"));
+                let j = r.found_json(m.num("piece"), m.num("from"), m.num("count"), m.flag("edit"), m.str("view") == "atdf");
                 Ok(Reply::text(format!("{{\"type\":\"found\",\"capped\":{},\"data\":{j}}}", s["capped"])))
             }
             "piece" => Ok(Reply::file(json!({ "type": "piece" }), self.result(id)?.piece(m.num("piece")))),

@@ -96,16 +96,33 @@ bin), a placeholder is written and the report says <b>placeholder</b>. Do not re
 <h2>Records and editing</h2>
 <p>Records shows the current file record by record: repaired, with your edits. Values that the repair wrote are
 highlighted. <b>Original file</b> shows the file as you gave it.</p>
+<h3>ATDF or STDF fields</h3>
+<p><b>Show as: ATDF | STDF</b> chooses how the fields are named and written. An ATDF file opens in the ATDF view and an
+STDF file in the STDF view, and you can switch at any time.</p>
+<ul>
+  <li><b>ATDF</b> shows each record as an ATDF file holds it: the ATDF field names, in ATDF order, with letters such as
+  <code>P</code> or <code>F</code> in place of flag bytes. A field with nothing in it is <b>blank</b>. <b>Hide missing
+  fields</b> hides blank fields, except those the repair or an edit marked.</li>
+  <li><b>STDF</b> shows the STDF field names and values, flag bytes included.</li>
+  <li>Records that ATDF has no form for (STDF V4-2007 records and undefined types) are shown as STDF.</li>
+  <li>CSV tables use the same columns for both formats.</li>
+</ul>
 <h3>Searching</h3>
 <p>Choose a record type, or type text to find it in field names and values. Flag bytes are found by their meaning, so
 <code>timeout</code> finds those with that bit set. <code>FIELD=value</code> looks in that field only, for example
-<code>HARD_BIN=40000</code>. <b>Show in context</b> opens the full list at a match. A search stops at 10,000 matches.</p>
+<code>HARD_BIN=40000</code>. In the ATDF view the ATDF names and letters are searched, for example
+<code>Pass/Fail Code=F</code>. <b>Show in context</b> opens the full list at a match. A search stops at 10,000 matches.</p>
 <h3>Editing</h3>
 <ul>
   <li>Tick <b>Edit</b>, click a value, type the new value and press Enter. The value is checked against
   the specification, and the file is checked again.</li>
-  <li><b>Set to missing</b> writes the specification's missing value, for fields that may be missing.</li>
-  <li>Lists are typed with commas, such as <code>1, 2, 3</code>.</li>
+  <li>In the STDF view, <b>Set to missing</b> writes the specification's missing value, for fields that may be missing.
+  A flag byte also has a tick box for each bit.</li>
+  <li>In the ATDF view, type the text an ATDF file would hold, and leave the box empty for blank. Text that an ATDF file
+  could not hold there is refused. An edit changes only what that ATDF field stands for.</li>
+  <li>STDF has one flag for X and Y Fail Addr. together, and one for Starting Value and Increment. Giving one of a blank
+  pair makes the other 0.</li>
+  <li>Lists are typed with commas, such as <code>1, 2, 3</code>. The pin state lists of a PLR cannot be edited.</li>
   <li><b>Delete record</b> removes a record; the file is then checked again.</li>
   <li>Edited values stay highlighted, and the report lists each one. <b>Revert all edits</b> goes back to the repaired
   file.</li>

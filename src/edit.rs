@@ -20,6 +20,8 @@ pub enum Change {
     Set(String),
     /// Give the field the spec's missing value.
     Missing,
+    /// Set the ATDF field of that name to this ATDF text.
+    Atdf(String),
     /// Remove the whole record.
     Delete,
 }
@@ -86,7 +88,8 @@ fn unescape(s: &str) -> String {
     out
 }
 
-/// Edits as lines of `index TAB kind TAB field TAB text`, where kind is `set`, `missing` or `delete`, and `\\`, `\n`
+/// Edits as lines of `index TAB kind TAB field TAB text`, where kind is `set`, `missing`, `atdf` (the field is then an
+/// ATDF name) or `delete`, and `\\`, `\n`
 /// and `\t` stand for a backslash, a new line and a tab in the text.
 pub fn parse_edits(text: &str) -> Result<Vec<Edit>, String> {
     let mut out = Vec::new();
@@ -101,6 +104,7 @@ pub fn parse_edits(text: &str) -> Result<Vec<Edit>, String> {
         let value = unescape(p.next().unwrap_or(""));
         let change = match kind {
             "set" => Change::Set(value),
+            "atdf" => Change::Atdf(value),
             "missing" => Change::Missing,
             "delete" => Change::Delete,
             k => return Err(format!("edit line {}: unknown kind {k:?}", n + 1)),
@@ -192,7 +196,7 @@ fn parse_uint(s: &str) -> Result<u64, String> {
     r.map_err(|_| format!("{t:?} is not a whole number"))
 }
 
-fn latin1(s: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn latin1(s: &str) -> Result<Vec<u8>, String> {
     s.chars()
         .map(|c| {
             let n = c as u32;
@@ -320,7 +324,7 @@ pub fn parse_value(f: &Field, s: &str) -> Result<Val, String> {
 // ---- changing one record --------------------------------------------------------------------------------------
 
 /// The value checks the repair uses, applied to the edited field: refuse what they would flag.
-fn recheck(rec: &Rec, field: &str) -> Result<(), String> {
+pub(crate) fn recheck(rec: &Rec, field: &str) -> Result<(), String> {
     let mut r = rec.clone();
     r.repaired = false;
     let mut scratch = Report::new("", "");
@@ -358,7 +362,7 @@ pub fn change_field(rec: &mut Rec, field: &str, change: &Change) -> Result<(Stri
             }
             missing_val(f)
         }
-        Change::Delete => return Err("not a field change".into()),
+        Change::Atdf(_) | Change::Delete => return Err("not a field change".into()),
     };
     // A reserved bit of a flag field must have the value the spec gives it.
     if let (Some(table), Val::B(b)) = (crate::flags::bits(rec.kind(), field), &value) {
@@ -459,8 +463,15 @@ pub fn validate(piece: &[u8], format: Format, order: Order, index: usize, field:
 
 /// `change_field` for a record of a file in `format`. ATDF separates fields with `|`, so its text cannot hold one.
 fn change_in(rec: &mut Rec, field: &str, change: &Change, format: Format) -> Result<(String, String), String> {
-    let out = change_field(rec, field, change)?;
-    if format == Format::Atdf && matches!(rec.get(field), Some(Val::C(b)) if b.contains(&b'|')) {
+    let (out, pipe) = match change {
+        // A GDR, whose ATDF text does hold separators, cannot be edited.
+        Change::Atdf(text) => (crate::atdf_view::change(rec, field, text)?, text.contains('|')),
+        _ => {
+            let out = change_field(rec, field, change)?;
+            (out, matches!(rec.get(field), Some(Val::C(b)) if b.contains(&b'|')))
+        }
+    };
+    if format == Format::Atdf && pipe {
         return Err("an ATDF file cannot hold \"|\" in a field, because it separates the fields".into());
     }
     Ok(out)
@@ -524,7 +535,12 @@ impl<'a> Session<'a> {
                 Ok((old, new)) if old == new => {
                     let _ = (old, new);
                 }
-                Ok((old, new)) => self.notes.push(Note { record: rec.name(), field: Some(e.field.clone()), old, new, at: None, action: Action::Edited, index: self.kept, old_index: index }),
+                Ok((old, new)) => {
+                    // A blank ATDF field reads as such in the report.
+                    let atdf = matches!(e.change, Change::Atdf(_));
+                    let say = |s: String| if atdf && s.is_empty() { "blank".to_string() } else { s };
+                    self.notes.push(Note { record: rec.name(), field: Some(e.field.clone()), old: say(old), new: say(new), at: None, action: Action::Edited, index: self.kept, old_index: index });
+                }
                 Err(m) => self.errors.push(EditError { index, field: e.field.clone(), message: m }),
             }
         }

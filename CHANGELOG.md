@@ -3,13 +3,17 @@
 All notable changes to stdf-tools: the command line program, the web page and the desktop app. The page and the desktop
 app run the same engine, so a change to repair, conversion, editing or export applies to both.
 
-## Unreleased
+## 0.2.1 (2026-12-16)
 
 ### Added
 
 - Command line packages for each release: `.deb`, `.rpm` and `.tar.gz` for Linux on Intel/AMD and ARM, archives for
   Windows and macOS, and a `SHA256SUMS` file. `scripts/install.sh` and `scripts/install.ps1` install the latest release.
 - `CHANGELOG.md`.
+- **ATDF view** (web page and desktop app): **Show as: ATDF | STDF** on the Records tab. The ATDF view shows each record
+  under its ATDF field names, in ATDF order, with letters in place of flag bytes. Values can be searched and edited there
+  in ATDF terms, and an edit changes only what that ATDF field stands for. An ATDF file opens in this view. A repair of
+  an ATDF field is marked, and linked from its problem, in both views.
 
 ### Changed
 
@@ -23,6 +27,8 @@ app run the same engine, so a change to repair, conversion, editing or export ap
 - **Merge:** files in both byte orders can be merged. Records from a file in the other byte order are converted to the
   first file's order, the typed fields of a GDR included. Records of an undefined type from such a file cannot be
   converted. They are left out, and the merge notes say how many.
+- **Field names:** reports name three MPR fields as the ATDF specification does: States Array, Results Array and Index
+  Array.
 - **ATDF lists:** an entry of an MPR, FTR or PLR list that cannot be read is reported and keeps its place. An unreadable
   result is written as NaN, and an unreadable state, index or mode as 0, so that the entries after it stay on their own
   pins. When a states list and an index list (or a PLR mode or radix list) differ in length, the report says so and

@@ -536,6 +536,74 @@ test('a file with the same wafer twice is not offered for splitting', async () =
   assert.deepEqual(problems, []);
 });
 
+const ATDF = [
+  'FAR:A|4|2|S',
+  'MIR:LOT1|PART|JOB|NODE|TESTER|8:00:00 1-JAN-2020|8:00:00 1-JAN-2020|OP|P|1',
+  'PIR:1|1',
+  'PRR:1|1|A1|0|Q|1|1|2|3',
+  'MRR:9:00:00 1-JAN-2020',
+  '',
+].join('\n');
+
+test('an ATDF file shows ATDF fields, is edited in ATDF terms, and switches to STDF', async () => {
+  const { page, problems } = await fresh();
+  try {
+    await upload(page, 'view.atdf', Buffer.from(ATDF));
+    await page.locator('#detail h2').waitFor();
+    await page.getByRole('tab', { name: 'Records' }).click();
+    const views = page.getByRole('group', { name: 'Show fields as' });
+    const pressed = () => views.locator('[aria-pressed=true]').innerText();
+    const prr = page.locator('.rec', { has: page.locator('.name', { hasText: 'PRR' }) });
+    const cell = prr.locator('.fields > span[data-f="Pass/Fail Code"]');
+    // The repaired field is blank, and stays shown although blank fields are hidden.
+    await cell.waitFor();
+    assert.equal(await pressed(), 'ATDF');
+    assert.match(await cell.innerText(), /blank/);
+
+    // The issue leads to the field, in either view.
+    await page.getByRole('tab', { name: 'Problems' }).click();
+    await page.getByRole('button', { name: /^PRR · Pass\/Fail Code/ }).click();
+    await prr.locator('.fields > span.bad[data-f="Pass/Fail Code"]').waitFor();
+
+    await page.getByLabel('Edit', { exact: true }).check();
+    await prr.getByRole('button', { name: 'Edit Pass/Fail Code' }).click();
+    const box = prr.getByRole('textbox', { name: 'New value for Pass/Fail Code' });
+    await box.fill('Q');
+    await box.press('Enter');
+    await prr.locator('.editor .err', { hasText: 'is not P or F' }).waitFor();
+    await box.fill('F');
+    await box.press('Enter');
+    await prr.locator('.fields > span[data-f="Pass/Fail Code"]', { hasText: 'F (edited' }).waitFor();
+
+    await views.getByRole('button', { name: 'STDF' }).click();
+    await prr.locator('.fields > span[data-f="PART_FLG"]').waitFor();
+    // The same issue leads to the STDF field in the STDF view.
+    await page.getByRole('tab', { name: 'Problems' }).click();
+    await page.getByRole('button', { name: /^PRR · Pass\/Fail Code/ }).first().click();
+    await prr.locator('.fields > span.bad[data-f="PART_FLG"]').waitFor();
+    assert.equal(await page.getByLabel('Edit', { exact: true }).isChecked(), true);
+    // The choice is kept while the page is open.
+    await page.getByRole('tab', { name: 'Overview' }).click();
+    await page.getByRole('tab', { name: 'Records' }).click();
+    await prr.locator('.fields > span[data-f="PART_FLG"]').waitFor();
+    assert.equal(await pressed(), 'STDF');
+  } finally {
+    await page.close();
+  }
+  assert.deepEqual(problems, []);
+});
+
+test('an STDF file opens with STDF fields', async () => {
+  const { page, problems } = await fresh();
+  await upload(page, 'lot.stdf', lotFile('LOT9', [['W01', 5]]));
+  await page.locator('#detail h2').waitFor();
+  await page.getByRole('tab', { name: 'Records' }).click();
+  await page.locator('.rec .fields > span[data-f="STDF_VER"]').first().waitFor();
+  assert.equal(await page.getByRole('group', { name: 'Show fields as' }).locator('[aria-pressed=true]').innerText(), 'STDF');
+  await page.close();
+  assert.deepEqual(problems, []);
+});
+
 test('the byte comparison ran for the single-file examples', () => {
   assert.ok(compared >= 25, `only ${compared} files were compared byte for byte`);
 });

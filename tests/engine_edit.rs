@@ -4,7 +4,7 @@ mod common;
 use stdf_tools::engine::{repair, Repaired};
 
 fn recs(r: &Repaired, edit: bool) -> serde_like::Json {
-    serde_like::Json(r.records_json(0, 0, 1000, edit))
+    serde_like::Json(r.records_json(0, 0, 1000, edit, false))
 }
 
 /// A tiny way to look into the JSON text without a JSON crate.
@@ -27,7 +27,7 @@ fn start() -> Repaired {
 }
 
 fn ptr_index(r: &Repaired) -> Vec<usize> {
-    let j = r.records_json(0, 0, 1000, false);
+    let j = r.records_json(0, 0, 1000, false, false);
     j.split("{\"i\":").skip(1).filter(|c| c.contains("\"name\":\"PTR\"")).map(|c| c.split(',').next().unwrap().parse().unwrap()).collect()
 }
 
@@ -69,9 +69,9 @@ fn issues_link_to_their_records_and_the_links_survive_edits() {
 }
 
 fn found(r: &mut Repaired, kind: &str, text: &str) -> (usize, String) {
-    let s = r.search(0, kind, text);
+    let s = r.search(0, kind, text, false);
     let n: usize = s.split("\"count\":").nth(1).unwrap().split(',').next().unwrap().parse().unwrap();
-    (n, r.found_json(0, 0, 50, false))
+    (n, r.found_json(0, 0, 50, false, false))
 }
 
 #[test]
@@ -79,7 +79,7 @@ fn search_by_record_type_and_text() {
     let mut r = start();
     let types = r.record_types(0);
     assert!(types.contains("[\"PTR\",") && types.contains("[\"MIR\",1]"), "{types}");
-    let total: usize = r.records_json(0, 0, 0, false).split("\"total\":").nth(1).unwrap().split(',').next().unwrap().parse().unwrap();
+    let total: usize = r.records_json(0, 0, 0, false, false).split("\"total\":").nth(1).unwrap().split(',').next().unwrap().parse().unwrap();
 
     // No filter finds every record; a type finds just that type, with the record's real number.
     assert_eq!(found(&mut r, "", "").0, total);
@@ -96,13 +96,13 @@ fn search_by_record_type_and_text() {
     assert!(found(&mut r, "", "test completed with no pass/fail").0 <= 1);
     // A nonsense record type or text finds nothing, and a page past the end is empty.
     assert_eq!(found(&mut r, "ZZZ", "").0, 0);
-    assert!(r.found_json(0, 1000, 50, false).contains("\"records\":[]"));
+    assert!(r.found_json(0, 1000, 50, false, false).contains("\"records\":[]"));
 
     // An edit clears the search, so a stale list is never shown.
     let _ = found(&mut r, "PTR", "");
     let ptr = ptr_index(&r)[0];
     r.apply_edits(0, &format!("{ptr}\tset\tTEST_TXT\tzzz"), true, false, false, false, false, 0).unwrap();
-    assert!(r.found_json(0, 0, 50, false).contains("\"total\":0"));
+    assert!(r.found_json(0, 0, 50, false, false).contains("\"total\":0"));
     assert_eq!(found(&mut r, "", "zzz").0, 1);
 }
 

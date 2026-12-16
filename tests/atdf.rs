@@ -262,7 +262,7 @@ fn an_unreadable_list_entry_keeps_its_place() {
     let data = VALID.replace("PTR:1001|1|1|1.5|P||leak|||nA|0|5\n", "PTR:1001|1|1|1.5|P||leak|||nA|0|5\nMPR:1002|1|1|0,0,0|1.5,x,2.5|P|||||V|0|3||||1,2,3\n");
     let out = run(data.as_bytes(), None);
     assert_eq!(out.report.exit_code(), 1);
-    let said = out.report.issues.iter().any(|i| i.field.as_deref() == Some("Result List") && i.problem.contains("\"x\" (entry 2)") && i.action == stdf_tools::report::Action::Placeholder);
+    let said = out.report.issues.iter().any(|i| i.field.as_deref() == Some("Results Array") && i.problem.contains("\"x\" (entry 2)") && i.action == stdf_tools::report::Action::Placeholder);
     assert!(said, "{:?}", out.report.issues);
     let text = String::from_utf8(out.pieces[0].clone()).unwrap();
     let mpr: Vec<&str> = line(&text, "MPR:").split('|').collect();

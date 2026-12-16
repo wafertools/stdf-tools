@@ -6,13 +6,14 @@
 //!
 //! Page references ("ATDF p.2-6") are the spec's own page numbers.
 
-use crate::layout::{by_name, Ty};
+use crate::layout::{by_name, RecDef, Ty};
+use crate::atdf_view::{self, ALARMS, COMPARE, PASS_FAIL};
 use crate::record::{Order, Rec, RunInfo, Val};
 use crate::report::{Action, Report, Severity};
 
 /// How an ATDF field's text maps to the STDF value.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum K {
+pub(crate) enum K {
     Int,
     Float,
     Time,
@@ -25,10 +26,26 @@ enum K {
     All,
 }
 
-struct AF {
-    atdf: &'static str,
-    stdf: &'static str,
-    kind: K,
+impl K {
+    /// What a field of this kind takes, in words.
+    pub(crate) fn hint(self) -> &'static str {
+        match self {
+            Int => "whole number, or blank",
+            All => "whole number, or blank for all",
+            Float => "number, or blank",
+            Time => "date and time as hh:mm:ss DD-MMM-YYYY",
+            Text => "text, or blank",
+            Chr => "one character, or blank",
+            Hex => "hexadecimal digits, or blank",
+            IntList => "whole numbers separated by commas, or blank",
+        }
+    }
+}
+
+pub(crate) struct AF {
+    pub(crate) atdf: &'static str,
+    pub(crate) stdf: &'static str,
+    pub(crate) kind: K,
     req: bool,
 }
 
@@ -39,7 +56,7 @@ const fn af(atdf: &'static str, stdf: &'static str, kind: K, req: bool) -> AF {
 use K::*;
 
 /// Records that map field for field. PRR, PTR, MPR, FTR, PLR, GDR, FAR and TSR's flags are handled in code.
-static SIMPLE: &[(&str, &str, &[AF])] = &[
+pub(crate) static SIMPLE: &[(&str, &str, &[AF])] = &[
     ("ATR", "ATDF p.2-5", &[af("Modification Timestamp", "MOD_TIM", Time, false), af("Command Line", "CMD_LINE", Text, false)]),
     (
         "MIR",
@@ -689,7 +706,6 @@ pub fn for_each_in_run(data: &[u8], run: &RunInfo, mut f: impl FnMut(Rec)) {
 /// One logical record's text as a record, or `None` when it cannot be one.
 fn read_record(l: &str, line: u64, sep: char, scaled: &mut bool, rep: &mut Report) -> Option<Rec> {
     let line = &line;
-    let scaled_now = *scaled;
     let Some((name, rest)) = l.split_once(':') else {
         rep.add(Severity::Error, Some(*line), "-", None, "ATDF p.1-4", "line has no record header (NAME:)", Action::Dropped, None);
         return None;
@@ -699,27 +715,33 @@ fn read_record(l: &str, line: u64, sep: char, scaled: &mut bool, rep: &mut Repor
         rep.add(Severity::Error, Some(*line), name, None, "ATDF p.2-2", format!("{name} is not an ATDF record type"), Action::Dropped, None);
         return None;
     };
-    let spec = spec_of(def.name);
     let fields = split_fields(rest, sep);
+    Some(read_fields(def, &fields, *line, scaled, rep))
+}
+
+/// The record of type `def` that the field texts give, with what is wrong with them in `rep`.
+pub(crate) fn read_fields(def: &'static RecDef, fields: &[&str], line: u64, scaled: &mut bool, rep: &mut Report) -> Rec {
+    let scaled_now = *scaled;
+    let spec = spec_of(def.name);
     let mut rec = Rec::blank(def);
     rec.synthesised = false;
-    rec.at = *line;
+    rec.at = line;
     // Start from "nothing given": required fields are filled again by `complete` if left empty.
     for v in rec.vals.iter_mut() {
         *v = None;
     }
-    let mut cx = Ctx { rep, line: *line, rec: def.name, spec, changed: false };
+    let mut cx = Ctx { rep, line, rec: def.name, spec, changed: false };
     match def.name {
         "FAR" => {
-            rec = far_in(&fields, &mut cx, scaled);
-            rec.at = *line;
+            rec = far_in(fields, &mut cx, scaled);
+            rec.at = line;
         }
-        "PRR" => prr_in(&mut rec, &fields, &mut cx),
-        "TSR" => tsr_in(&mut rec, &fields, &mut cx),
-        "PTR" | "MPR" => ptr_mpr_in(&mut rec, &fields, &mut cx, scaled_now),
-        "FTR" => ftr_in(&mut rec, &fields, &mut cx),
-        "PLR" => plr_in(&mut rec, &fields, &mut cx),
-        "GDR" => gdr_in(&mut rec, &fields, &mut cx),
+        "PRR" => prr_in(&mut rec, fields, &mut cx),
+        "TSR" => tsr_in(&mut rec, fields, &mut cx),
+        "PTR" | "MPR" => ptr_mpr_in(&mut rec, fields, &mut cx, scaled_now),
+        "FTR" => ftr_in(&mut rec, fields, &mut cx),
+        "PLR" => plr_in(&mut rec, fields, &mut cx),
+        "GDR" => gdr_in(&mut rec, fields, &mut cx),
         n => {
             let table = SIMPLE.iter().find(|s| s.0 == n).map(|s| s.2).unwrap_or(&[]);
             if fields.len() > table.len() {
@@ -739,7 +761,7 @@ fn read_record(l: &str, line: u64, sep: char, scaled: &mut bool, rep: &mut Repor
             }
         }
     }
-    Some(rec)
+    rec
 }
 
 fn far_in(f: &[&str], cx: &mut Ctx, scaled: &mut bool) -> Rec {
@@ -789,57 +811,59 @@ fn put_one(rec: &mut Rec, cx: &mut Ctx, atdf: &'static str, stdf: &'static str, 
 }
 
 fn prr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
-    put_one(rec, cx, "Head Number", "HEAD_NUM", Int, true, &text_of(f, 0));
-    put_one(rec, cx, "Site Number", "SITE_NUM", Int, true, &text_of(f, 1));
+    let n = atdf_view::names("PRR");
+    put_one(rec, cx, n[0], "HEAD_NUM", Int, true, &text_of(f, 0));
+    put_one(rec, cx, n[1], "SITE_NUM", Int, true, &text_of(f, 1));
     set_text(rec, cx, "PART_ID", f.get(2).copied().unwrap_or(""));
-    put_one(rec, cx, "Num. of Tests", "NUM_TEST", Int, true, &text_of(f, 3));
+    put_one(rec, cx, n[3], "NUM_TEST", Int, true, &text_of(f, 3));
     let mut flg: u8 = 0;
     match f.get(4).map(|s| s.trim()).unwrap_or("") {
         "P" => {}
         "F" => flg |= 0x08,
         "" => flg |= 0x10,
         o => {
-            cx.err(Severity::Error, "Pass/Fail Code", format!("{o:?} is not P or F"), Action::Defaulted, Some("no pass/fail indication (PART_FLG bit 4)".into()));
+            cx.err(Severity::Error, n[4], format!("{o:?} is not P or F"), Action::Defaulted, Some("no pass/fail indication (PART_FLG bit 4)".into()));
             flg |= 0x10;
         }
     }
-    put_one(rec, cx, "Hardware Bin", "HARD_BIN", Int, true, &text_of(f, 5));
-    put_one(rec, cx, "Software Bin", "SOFT_BIN", Int, false, &text_of(f, 6));
-    put_one(rec, cx, "X Coordinate", "X_COORD", Int, false, &text_of(f, 7));
-    put_one(rec, cx, "Y Coordinate", "Y_COORD", Int, false, &text_of(f, 8));
+    put_one(rec, cx, n[5], "HARD_BIN", Int, true, &text_of(f, 5));
+    put_one(rec, cx, n[6], "SOFT_BIN", Int, false, &text_of(f, 6));
+    put_one(rec, cx, n[7], "X_COORD", Int, false, &text_of(f, 7));
+    put_one(rec, cx, n[8], "Y_COORD", Int, false, &text_of(f, 8));
     match f.get(9).map(|s| s.trim()).unwrap_or("") {
         "" => {}
         "I" => flg |= 0x01,
         "C" => flg |= 0x02,
-        o => cx.err(Severity::Error, "Retest Code", format!("{o:?} is not I or C"), Action::Dropped, None),
+        o => cx.err(Severity::Error, n[9], format!("{o:?} is not I or C"), Action::Dropped, None),
     }
     match f.get(10).map(|s| s.trim()).unwrap_or("") {
         "" => {}
         "Y" => flg |= 0x04,
-        o => cx.err(Severity::Error, "Abort Code", format!("{o:?} is not Y"), Action::Dropped, None),
+        o => cx.err(Severity::Error, n[10], format!("{o:?} is not Y"), Action::Dropped, None),
     }
     rec.set("PART_FLG", Val::B(vec![flg]));
-    put_one(rec, cx, "Test Time", "TEST_T", Int, false, &text_of(f, 11));
+    put_one(rec, cx, n[11], "TEST_T", Int, false, &text_of(f, 11));
     set_text(rec, cx, "PART_TXT", f.get(12).copied().unwrap_or(""));
-    put_one(rec, cx, "Part Fix Data", "PART_FIX", Hex, false, &text_of(f, 13));
+    put_one(rec, cx, n[13], "PART_FIX", Hex, false, &text_of(f, 13));
     if f.len() > 14 {
         cx.err(Severity::Warning, "-", format!("{} fields; the spec defines 14", f.len()), Action::Dropped, Some("the extra fields were removed".into()));
     }
 }
 
 fn tsr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
-    put_one(rec, cx, "Head Number", "HEAD_NUM", All, false, &text_of(f, 0));
-    put_one(rec, cx, "Site Number", "SITE_NUM", All, false, &text_of(f, 1));
-    put_one(rec, cx, "Test Number", "TEST_NUM", Int, true, &text_of(f, 2));
+    let n = atdf_view::names("TSR");
+    put_one(rec, cx, n[0], "HEAD_NUM", All, false, &text_of(f, 0));
+    put_one(rec, cx, n[1], "SITE_NUM", All, false, &text_of(f, 1));
+    put_one(rec, cx, n[2], "TEST_NUM", Int, true, &text_of(f, 2));
     set_text(rec, cx, "TEST_NAM", f.get(3).copied().unwrap_or(""));
-    put_one(rec, cx, "Test Type", "TEST_TYP", Chr, false, &text_of(f, 4));
-    put_one(rec, cx, "Execut. Count", "EXEC_CNT", Int, false, &text_of(f, 5));
-    put_one(rec, cx, "Fail Count", "FAIL_CNT", Int, false, &text_of(f, 6));
-    put_one(rec, cx, "Alarm Count", "ALRM_CNT", Int, false, &text_of(f, 7));
+    put_one(rec, cx, n[4], "TEST_TYP", Chr, false, &text_of(f, 4));
+    put_one(rec, cx, n[5], "EXEC_CNT", Int, false, &text_of(f, 5));
+    put_one(rec, cx, n[6], "FAIL_CNT", Int, false, &text_of(f, 6));
+    put_one(rec, cx, n[7], "ALRM_CNT", Int, false, &text_of(f, 7));
     set_text(rec, cx, "SEQ_NAME", f.get(8).copied().unwrap_or(""));
     set_text(rec, cx, "TEST_LBL", f.get(9).copied().unwrap_or(""));
     let mut opt: u8 = 0b1100_1000; // bits 3, 6, 7 are reserved and must be 1 (STDF V4 p.44)
-    for (i, (atdf, stdf, bit)) in [("Test Time", "TEST_TIM", 2u8), ("Test Min", "TEST_MIN", 0), ("Test Max", "TEST_MAX", 1), ("Test Sums", "TST_SUMS", 4), ("Test Squares", "TST_SQRS", 5)].into_iter().enumerate() {
+    for (i, (atdf, stdf, bit)) in [(n[10], "TEST_TIM", 2u8), (n[11], "TEST_MIN", 0), (n[12], "TEST_MAX", 1), (n[13], "TST_SUMS", 4), (n[14], "TST_SQRS", 5)].into_iter().enumerate() {
         let t = text_of(f, 10 + i);
         if t.trim().is_empty() {
             opt |= 1 << bit;
@@ -871,7 +895,7 @@ fn flags_in(rec: &mut Rec, cx: &mut Ctx, pf: &str, alarm: &str, cmp: &str, allow
         "A" if allow_alt => pm |= 0x20,
         "" => tf |= 0x40,
         o => {
-            cx.err(Severity::Error, "Pass/Fail Flag", format!("{o:?} is not A, F or P"), Action::Defaulted, Some("no pass/fail indication (TEST_FLG bit 6)".into()));
+            cx.err(Severity::Error, PASS_FAIL, format!("{o:?} is not A, F or P"), Action::Defaulted, Some("no pass/fail indication (TEST_FLG bit 6)".into()));
             tf |= 0x40;
         }
     }
@@ -887,14 +911,14 @@ fn flags_in(rec: &mut Rec, cx: &mut Ctx, pf: &str, alarm: &str, cmp: &str, allow
             'O' => pm |= 0x04,
             'H' => pm |= 0x08,
             'L' => pm |= 0x10,
-            o => cx.err(Severity::Error, "Alarm Flags", format!("{o:?} is not an alarm flag"), Action::Dropped, None),
+            o => cx.err(Severity::Error, ALARMS, format!("{o:?} is not an alarm flag"), Action::Dropped, None),
         }
     }
     for c in cmp.trim().chars() {
         match c {
             'L' => pm |= 0x40,
             'H' => pm |= 0x80,
-            o => cx.err(Severity::Error, "Limit Compare", format!("{o:?} is not L or H"), Action::Dropped, None),
+            o => cx.err(Severity::Error, COMPARE, format!("{o:?} is not L or H"), Action::Dropped, None),
         }
     }
     rec.set("TEST_FLG", Val::B(vec![tf]));
@@ -967,28 +991,29 @@ fn states_in(cx: &mut Ctx, field: &str, text: &str) -> Vec<u64> {
 
 fn ptr_mpr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx, scaled: bool) {
     let is_ptr = rec.is("PTR");
+    let n = atdf_view::names(if is_ptr { "PTR" } else { "MPR" });
     // ATDF positions.
     let (n_head, n_site) = (1, 2);
-    put_one(rec, cx, "Test Number", "TEST_NUM", Int, true, &text_of(f, 0));
-    put_one(rec, cx, "Head Number", "HEAD_NUM", Int, true, &text_of(f, n_head));
-    put_one(rec, cx, "Site Number", "SITE_NUM", Int, true, &text_of(f, n_site));
+    put_one(rec, cx, n[0], "TEST_NUM", Int, true, &text_of(f, 0));
+    put_one(rec, cx, n[n_head], "HEAD_NUM", Int, true, &text_of(f, n_head));
+    put_one(rec, cx, n[n_site], "SITE_NUM", Int, true, &text_of(f, n_site));
     // PTR: result(3) pf(4) alarm(5) text(6) alarmid(7) cmp(8) units(9) lo(10) hi(11) rfmt(12) lfmt(13) hfmt(14) lospec(15) hispec(16) rscal(17) lscal(18) hscal(19)
     // MPR: states(3) results(4) pf(5) alarm(6) text(7) alarmid(8) cmp(9) units(10) lo(11) hi(12) start(13) incr(14) uin(15) indx(16) rfmt(17) lfmt(18) hfmt(19) lospec(20) hispec(21) rscal(22) lscal(23) hscal(24)
     let o = if is_ptr { 0 } else { 1 };
     let g = |i: usize| text_of(f, i);
     let result_missing;
     if is_ptr {
-        put_one(rec, cx, "Test Result", "RESULT", Float, false, &g(3));
+        put_one(rec, cx, n[3], "RESULT", Float, false, &g(3));
         result_missing = rec.get("RESULT").is_none();
     } else {
         result_missing = false;
-        let st = states_in(cx, "Return States", &g(3));
-        let rs: Vec<f64> = list_in(cx, "Result List", &g(4), f64::NAN, "NaN", |e| e.parse::<f64>().ok());
-        let idx: Vec<u64> = list_in(cx, "Return Index", &g(16), 0, "0", |e| e.parse::<u64>().ok().filter(|n| *n <= 65535));
+        let st = states_in(cx, n[3], &g(3));
+        let rs: Vec<f64> = list_in(cx, n[4], &g(4), f64::NAN, "NaN", |e| e.parse::<f64>().ok());
+        let idx: Vec<u64> = list_in(cx, n[16], &g(16), 0, "0", |e| e.parse::<u64>().ok().filter(|n| *n <= 65535));
         let icnt = idx.len().max(st.len());
         // A list that is given but shorter than the other is filled up. An index list left out entirely is written as zeros.
         if !idx.is_empty() && !st.is_empty() && idx.len() != st.len() {
-            let short = if idx.len() < st.len() { "Return Index" } else { "Return States" };
+            let short = if idx.len() < st.len() { n[16] } else { n[3] };
             cx.err(Severity::Error, short, format!("{} state(s) but {} index(es)", st.len(), idx.len()), Action::Placeholder, Some(format!("{short} filled up to {icnt} with 0")));
         }
         rec.set("RTN_ICNT", Val::U(icnt as u64));
@@ -1013,21 +1038,21 @@ fn ptr_mpr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx, scaled: bool) {
     let (lo_i, hi_i) = (3 + o + 7, 3 + o + 8);
     let (lo_spec_i, hi_spec_i) = if is_ptr { (15, 16) } else { (20, 21) };
     let (rs_i, ls_i, hs_i) = if is_ptr { (17, 18, 19) } else { (22, 23, 24) };
-    put_one(rec, cx, "Low Limit", "LO_LIMIT", Float, false, &g(lo_i));
-    put_one(rec, cx, "High Limit", "HI_LIMIT", Float, false, &g(hi_i));
+    put_one(rec, cx, n[lo_i], "LO_LIMIT", Float, false, &g(lo_i));
+    put_one(rec, cx, n[hi_i], "HI_LIMIT", Float, false, &g(hi_i));
     if !is_ptr {
-        put_one(rec, cx, "Starting Value", "START_IN", Float, false, &g(13));
-        put_one(rec, cx, "Increment", "INCR_IN", Float, false, &g(14));
+        put_one(rec, cx, n[13], "START_IN", Float, false, &g(13));
+        put_one(rec, cx, n[14], "INCR_IN", Float, false, &g(14));
         set_text(rec, cx, "UNITS_IN", &g(15));
     }
     set_text(rec, cx, "C_RESFMT", &g(if is_ptr { 12 } else { 17 }));
     set_text(rec, cx, "C_LLMFMT", &g(if is_ptr { 13 } else { 18 }));
     set_text(rec, cx, "C_HLMFMT", &g(if is_ptr { 14 } else { 19 }));
-    put_one(rec, cx, "Lo Spec. Limit", "LO_SPEC", Float, false, &g(lo_spec_i));
-    put_one(rec, cx, "Hi Spec. Limit", "HI_SPEC", Float, false, &g(hi_spec_i));
-    put_one(rec, cx, "Result scale", "RES_SCAL", Int, false, &g(rs_i));
-    put_one(rec, cx, "Lo Limit Scale", "LLM_SCAL", Int, false, &g(ls_i));
-    put_one(rec, cx, "Hi Limit Scale", "HLM_SCAL", Int, false, &g(hs_i));
+    put_one(rec, cx, n[lo_spec_i], "LO_SPEC", Float, false, &g(lo_spec_i));
+    put_one(rec, cx, n[hi_spec_i], "HI_SPEC", Float, false, &g(hi_spec_i));
+    put_one(rec, cx, n[rs_i], "RES_SCAL", Int, false, &g(rs_i));
+    put_one(rec, cx, n[ls_i], "LLM_SCAL", Int, false, &g(ls_i));
+    put_one(rec, cx, n[hs_i], "HLM_SCAL", Int, false, &g(hs_i));
     // Unscaled data: the prefix is removed, values are brought to whole units and the scale fields are generated (ATDF p.2-36).
     if let Some((_, code)) = prefix {
         let factor = 10f64.powi(-(code as i32));
@@ -1045,7 +1070,7 @@ fn ptr_mpr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx, scaled: bool) {
         for n in ["RES_SCAL", "LLM_SCAL", "HLM_SCAL"] {
             rec.set(n, Val::I(code as i64));
         }
-        cx.err(Severity::Info, "Test Units", format!("unscaled data with units prefix {:?}", prefix.unwrap().0), Action::Corrected, Some(format!("scaled to whole units, scale code {code}")));
+        cx.err(Severity::Info, n[3 + o + 6], format!("unscaled data with units prefix {:?}", prefix.unwrap().0), Action::Corrected, Some(format!("scaled to whole units, scale code {code}")));
     }
     // Optional Data flag (STDF V4 p.48, p.54): which values are absent.
     let mut opt: u8 = if is_ptr { 0x02 } else { 0x00 };
@@ -1078,17 +1103,18 @@ fn ptr_mpr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx, scaled: bool) {
 }
 
 fn ftr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
+    let n = atdf_view::names("FTR");
     let g = |i: usize| text_of(f, i);
-    put_one(rec, cx, "Test Number", "TEST_NUM", Int, true, &g(0));
-    put_one(rec, cx, "Head Number", "HEAD_NUM", Int, true, &g(1));
-    put_one(rec, cx, "Site Number", "SITE_NUM", Int, true, &g(2));
+    put_one(rec, cx, n[0], "TEST_NUM", Int, true, &g(0));
+    put_one(rec, cx, n[1], "HEAD_NUM", Int, true, &g(1));
+    put_one(rec, cx, n[2], "SITE_NUM", Int, true, &g(2));
     let mut tf: u8 = 0;
     match g(3).trim() {
         "P" => {}
         "F" => tf |= 0x80,
         "" => tf |= 0x40,
         o => {
-            cx.err(Severity::Error, "Pass/Fail Flag", format!("{o:?} is not F or P"), Action::Defaulted, Some("no pass/fail indication (TEST_FLG bit 6)".into()));
+            cx.err(Severity::Error, n[3], format!("{o:?} is not F or P"), Action::Defaulted, Some("no pass/fail indication (TEST_FLG bit 6)".into()));
             tf |= 0x40;
         }
     }
@@ -1099,7 +1125,7 @@ fn ftr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
             'T' => tf |= 0x08,
             'N' => tf |= 0x10,
             'X' => tf |= 0x20,
-            o => cx.err(Severity::Error, "Alarm Flags", format!("{o:?} is not an alarm flag"), Action::Dropped, None),
+            o => cx.err(Severity::Error, n[4], format!("{o:?} is not an alarm flag"), Action::Dropped, None),
         }
     }
     rec.set("TEST_FLG", Val::B(vec![tf]));
@@ -1107,7 +1133,7 @@ fn ftr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
     set_text(rec, cx, "TIME_SET", &g(6));
     let mut opt: u8 = 0b1100_0000;
     for (i, (atdf, stdf, kind, bit)) in
-        [("Cycle Count", "CYCL_CNT", Int, 0u8), ("Relative Addr.", "REL_VADR", Int, 1), ("Repeat Count", "REPT_CNT", Int, 2), ("Failing Bits", "NUM_FAIL", Int, 3), ("X Fail Addr.", "XFAIL_AD", Int, 4), ("Y Fail Addr.", "YFAIL_AD", Int, 4), ("Vector Offset", "VECT_OFF", Int, 5)]
+        [(n[7], "CYCL_CNT", Int, 0u8), (n[8], "REL_VADR", Int, 1), (n[9], "REPT_CNT", Int, 2), (n[10], "NUM_FAIL", Int, 3), (n[11], "XFAIL_AD", Int, 4), (n[12], "YFAIL_AD", Int, 4), (n[13], "VECT_OFF", Int, 5)]
             .into_iter()
             .enumerate()
     {
@@ -1136,15 +1162,15 @@ fn ftr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
     rec.set("OPT_FLAG", Val::B(vec![opt]));
     // Index/state arrays (ATDF p.2-43 to 2-45).
     let index = |e: &str| e.parse::<u64>().ok().filter(|n| *n <= 65535);
-    let ri = list_in(cx, "Return Index", &g(14), 0, "0", index);
-    let rs = states_in(cx, "Return States", &g(15));
-    let pi = list_in(cx, "Prog. Index", &g(16), 0, "0", index);
-    let ps = states_in(cx, "Prog. States", &g(17));
+    let ri = list_in(cx, n[14], &g(14), 0, "0", index);
+    let rs = states_in(cx, n[15], &g(15));
+    let pi = list_in(cx, n[16], &g(16), 0, "0", index);
+    let ps = states_in(cx, n[17], &g(17));
     if ri.len() != rs.len() {
-        cx.err(Severity::Error, "Return States", format!("{} index(es) but {} state(s)", ri.len(), rs.len()), Action::Corrected, Some(format!("both cut to {}", ri.len().min(rs.len()))));
+        cx.err(Severity::Error, n[15], format!("{} index(es) but {} state(s)", ri.len(), rs.len()), Action::Corrected, Some(format!("both cut to {}", ri.len().min(rs.len()))));
     }
     if pi.len() != ps.len() {
-        cx.err(Severity::Error, "Prog. States", format!("{} index(es) but {} state(s)", pi.len(), ps.len()), Action::Corrected, Some(format!("both cut to {}", pi.len().min(ps.len()))));
+        cx.err(Severity::Error, n[17], format!("{} index(es) but {} state(s)", pi.len(), ps.len()), Action::Corrected, Some(format!("both cut to {}", pi.len().min(ps.len()))));
     }
     let (rn, pn) = (ri.len().min(rs.len()), pi.len().min(ps.len()));
     rec.set("RTN_ICNT", Val::U(rn as u64));
@@ -1153,15 +1179,15 @@ fn ftr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
     rec.set("RTN_STAT", Val::Arr(rs[..rn].iter().map(|v| Val::U(*v)).collect()));
     rec.set("PGM_INDX", Val::Arr(pi[..pn].iter().map(|v| Val::U(*v)).collect()));
     rec.set("PGM_STAT", Val::Arr(ps[..pn].iter().map(|v| Val::U(*v)).collect()));
-    let fail = list_in(cx, "Fail Pin", &g(18), None, "nothing", |e| e.parse::<u64>().ok().filter(|n| *n <= 65535).map(Some));
+    let fail = list_in(cx, n[18], &g(18), None, "nothing", |e| e.parse::<u64>().ok().filter(|n| *n <= 65535).map(Some));
     rec.set("FAIL_PIN", bits_of(&fail.into_iter().flatten().collect::<Vec<_>>()));
     set_text(rec, cx, "OP_CODE", &g(19));
     set_text(rec, cx, "TEST_TXT", &g(20));
     set_text(rec, cx, "ALARM_ID", &g(21));
     set_text(rec, cx, "PROG_TXT", &g(22));
     set_text(rec, cx, "RSLT_TXT", &g(23));
-    put_one(rec, cx, "Generator Num", "PATG_NUM", Int, false, &g(24));
-    let spin = list_in(cx, "Spin Map", &g(25), None, "nothing", |e| e.parse::<u64>().ok().filter(|n| *n <= 65535).map(Some));
+    put_one(rec, cx, n[24], "PATG_NUM", Int, false, &g(24));
+    let spin = list_in(cx, n[25], &g(25), None, "nothing", |e| e.parse::<u64>().ok().filter(|n| *n <= 65535).map(Some));
     rec.set("SPIN_MAP", bits_of(&spin.into_iter().flatten().collect::<Vec<_>>()));
 }
 
@@ -1194,11 +1220,12 @@ fn indexes_of(v: Option<&Val>) -> Vec<u64> {
 }
 
 fn plr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
+    let names = atdf_view::names("PLR");
     let g = |i: usize| text_of(f, i);
-    let idx: Vec<u64> = list_in(cx, "Index Array", &g(0), 0, "0", |e| e.parse::<u64>().ok().filter(|n| *n <= 65535));
+    let idx: Vec<u64> = list_in(cx, names[0], &g(0), 0, "0", |e| e.parse::<u64>().ok().filter(|n| *n <= 65535));
     let n = idx.len();
     if n == 0 {
-        cx.err(Severity::Error, "Index Array", "required field is empty".into(), Action::Placeholder, None);
+        cx.err(Severity::Error, names[0], "required field is empty".into(), Action::Placeholder, None);
     }
     rec.set("GRP_CNT", Val::U(n as u64));
     rec.set("GRP_INDX", Val::Arr(idx.into_iter().map(Val::U).collect()));
@@ -1210,8 +1237,8 @@ fn plr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
         v.resize(n, 0);
         Val::Arr(v.into_iter().map(Val::U).collect())
     };
-    let modes: Vec<u64> = list_in(cx, "Group Mode", &g(1), 0, "0", |e| u64::from_str_radix(e, 16).ok().filter(|m| *m <= 65535));
-    let radix: Vec<u64> = list_in(cx, "Group Radix", &g(2), 0, "0 (the default radix)", |e| match e {
+    let modes: Vec<u64> = list_in(cx, names[1], &g(1), 0, "0", |e| u64::from_str_radix(e, 16).ok().filter(|m| *m <= 65535));
+    let radix: Vec<u64> = list_in(cx, names[2], &g(2), 0, "0 (the default radix)", |e| match e {
         "B" => Some(2),
         "O" => Some(8),
         "D" => Some(10),
@@ -1219,8 +1246,8 @@ fn plr_in(rec: &mut Rec, f: &[&str], cx: &mut Ctx) {
         "S" => Some(20),
         _ => None,
     });
-    let modes = fit(cx, "Group Mode", modes);
-    let radix = fit(cx, "Group Radix", radix);
+    let modes = fit(cx, names[1], modes);
+    let radix = fit(cx, names[2], radix);
     rec.set("GRP_MODE", modes);
     rec.set("GRP_RADX", radix);
     // State lists: one per index, separated by '/'; entries by ','; one or two characters each.
@@ -1397,7 +1424,7 @@ fn flag_letters(tf: u8, pm: u8, ftr: bool) -> (String, String, String, String) {
     (pf.to_string(), alarm, cmp, String::new())
 }
 
-fn rec_to_fields(rec: &Rec) -> Vec<String> {
+pub(crate) fn rec_to_fields(rec: &Rec) -> Vec<String> {
     let name = rec.def.map(|d| d.name).unwrap_or("");
     let u = |n: &str| rec.u(n).unwrap_or(0);
     let opt = |n: &str| rec.get(n).and_then(|v| v.as_u()).unwrap_or(0xFF);

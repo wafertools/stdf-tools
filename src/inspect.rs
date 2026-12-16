@@ -104,26 +104,34 @@ pub fn index_issues(recs: &[Rec], data: &[u8], order: Order, issues: &[Issue]) -
     (marks, links)
 }
 
+/// What each record is written out with.
+#[derive(Clone, Copy)]
+pub struct Shape {
+    /// Each field also says what it accepts (`h`) and, if it cannot be edited, why (`ro`).
+    pub edit: bool,
+    /// The fields are the ATDF ones, for the records ATDF has a form for.
+    pub atdf: bool,
+}
+
 /// `count` records starting at `from`, as `{"total":N,"records":[...]}`.
-/// With `edit`, each field also says what it accepts (`h`) and, if it cannot be edited, why (`ro`).
-pub fn records_json(recs: &[Rec], data: &[u8], order: Order, marks: &[Mark], from: usize, count: usize, edit: bool) -> String {
+pub fn records_json(recs: &[Rec], data: &[u8], order: Order, marks: &[Mark], from: usize, count: usize, shape: Shape) -> String {
     let total: u64 = recs.iter().map(|r| r.count()).sum();
-    list_json(recs, data, order, marks, edit, |n| n >= from && n < from + count, from + count, &format!("\"total\":{total}"), &|lo, hi| lo < from + count && hi > from)
+    list_json(recs, data, order, marks, shape, |n| n >= from && n < from + count, from + count, &format!("\"total\":{total}"), &|lo, hi| lo < from + count && hi > from)
 }
 
 /// The records at the given positions (sorted), as `{"total":N,"records":[...]}` with N the number of positions.
-pub fn records_at_json(recs: &[Rec], data: &[u8], order: Order, marks: &[Mark], idx: &[u32], edit: bool) -> String {
+pub fn records_at_json(recs: &[Rec], data: &[u8], order: Order, marks: &[Mark], idx: &[u32], shape: Shape) -> String {
     let stop = idx.last().map(|&x| x as usize + 1).unwrap_or(0);
     // Does any wanted position lie in [lo, hi)?
     let any = |lo: usize, hi: usize| {
         let k = idx.partition_point(|&x| (x as usize) < lo);
         idx.get(k).map(|&x| (x as usize) < hi).unwrap_or(false)
     };
-    list_json(recs, data, order, marks, edit, |n| idx.binary_search(&(n as u32)).is_ok(), stop, &format!("\"total\":{}", idx.len()), &any)
+    list_json(recs, data, order, marks, shape, |n| idx.binary_search(&(n as u32)).is_ok(), stop, &format!("\"total\":{}", idx.len()), &any)
 }
 
 /// Writes the records for which `want` holds. Stretches that hold none of them (`any` says) are not read.
-fn list_json(recs: &[Rec], data: &[u8], order: Order, marks: &[Mark], edit: bool, want: impl Fn(usize) -> bool, stop: usize, head: &str, any: &dyn Fn(usize, usize) -> bool) -> String {
+fn list_json(recs: &[Rec], data: &[u8], order: Order, marks: &[Mark], shape: Shape, want: impl Fn(usize) -> bool, stop: usize, head: &str, any: &dyn Fn(usize, usize) -> bool) -> String {
     let mut by_idx: HashMap<usize, Vec<&Mark>> = HashMap::new();
     for m in marks {
         by_idx.entry(m.index).or_default().push(m);
@@ -145,13 +153,13 @@ fn list_json(recs: &[Rec], data: &[u8], order: Order, marks: &[Mark], edit: bool
         if let Some(run) = &r.run {
             run.for_each(data, order, |x| {
                 if want(n) {
-                    one(&mut o, &x, n, &mut first, field_marks, rec_marks, edit);
+                    one(&mut o, &x, n, &mut first, field_marks, rec_marks, shape);
                 }
                 n += 1;
             });
         } else {
             if want(n) {
-                one(&mut o, &r.unpacked(order), n, &mut first, field_marks, rec_marks, edit);
+                one(&mut o, &r.unpacked(order), n, &mut first, field_marks, rec_marks, shape);
             }
             n += 1;
         }
@@ -164,19 +172,22 @@ fn list_json(recs: &[Rec], data: &[u8], order: Order, marks: &[Mark], edit: bool
 
 /// What a search asks for: a record type, and text that must appear in a field name or value, or `FIELD=text`.
 pub struct Query {
+    /// Match ATDF names and texts, for the records ATDF has a form for.
+    atdf: bool,
     kind: Option<String>,
     field: Option<String>,
     text: String,
 }
 
 impl Query {
-    pub fn new(kind: &str, text: &str) -> Query {
+    pub fn new(kind: &str, text: &str, atdf: bool) -> Query {
         let t = text.trim();
         let (field, text) = match t.split_once('=') {
-            Some((f, v)) if !f.trim().is_empty() && !f.contains(char::is_whitespace) => (Some(f.trim().to_ascii_lowercase()), v.trim()),
+            // ATDF names hold spaces, such as "Pass/Fail Code".
+            Some((f, v)) if !f.trim().is_empty() && (atdf || !f.contains(char::is_whitespace)) => (Some(f.trim().to_ascii_lowercase()), v.trim()),
             _ => (None, t),
         };
-        Query { kind: if kind.is_empty() { None } else { Some(kind.to_string()) }, field, text: text.to_lowercase() }
+        Query { atdf, kind: if kind.is_empty() { None } else { Some(kind.to_string()) }, field, text: text.to_lowercase() }
     }
 
     /// The text a field shows, for matching: its value, and for a date or a flag byte what is shown next to it.
@@ -207,6 +218,17 @@ impl Query {
         }
         if self.field.is_none() && r.name().to_lowercase().contains(&self.text) {
             return true;
+        }
+        if self.atdf && crate::atdf::has_form(r) {
+            let texts = crate::atdf_view::texts(r);
+            return crate::atdf_view::layout(r.kind()).iter().zip(&texts).any(|(x, t)| {
+                let value = !t.is_empty() && t.to_lowercase().contains(&self.text);
+                match &self.field {
+                    // The STDF name of a field finds it too.
+                    Some(name) => value && (x.name.eq_ignore_ascii_case(name) || crate::atdf_view::stdf_names(x).iter().any(|s| s.eq_ignore_ascii_case(name))),
+                    None => !t.is_empty() && (value || x.name.to_lowercase().contains(&self.text)),
+                }
+            });
         }
         for (i, f) in r.fields.iter().enumerate() {
             let Some(v) = r.vals.get(i).and_then(|v| v.as_ref()) else { continue };
@@ -282,7 +304,7 @@ pub fn record_types(recs: &[Rec], data: &[u8], order: Order) -> Vec<(String, u64
     out
 }
 
-fn one(o: &mut String, r: &Rec, n: usize, first: &mut bool, field_marks: &HashMap<usize, Vec<&Mark>>, rec_marks: &HashMap<usize, Vec<&Mark>>, edit: bool) {
+fn one(o: &mut String, r: &Rec, n: usize, first: &mut bool, field_marks: &HashMap<usize, Vec<&Mark>>, rec_marks: &HashMap<usize, Vec<&Mark>>, shape: Shape) {
     {
         if !*first {
             o.push(',');
@@ -299,6 +321,13 @@ fn one(o: &mut String, r: &Rec, n: usize, first: &mut bool, field_marks: &HashMa
             let _ = write!(o, ",\"raw\":{}", jstr(&format!("{} bytes, not decoded", r.raw.len())));
             o.push('}');
             return;
+        }
+        if shape.atdf {
+            if crate::atdf::has_form(r) {
+                atdf_fields(o, r, field_marks.get(&n), shape.edit);
+                return;
+            }
+            o.push_str(",\"noatdf\":true");
         }
         o.push_str(",\"fields\":[");
         for (k, f) in r.fields.iter().enumerate() {
@@ -328,12 +357,14 @@ fn one(o: &mut String, r: &Rec, n: usize, first: &mut bool, field_marks: &HashMa
                     }
                 }
             }
-            if let Some(m) = field_marks.get(&n).and_then(|v| v.iter().find(|m| m.field.as_deref() == Some(f.name))) {
+            let alias = crate::atdf_view::atdf_names(r.kind(), f.name);
+            names(o, &alias);
+            if let Some(m) = field_marks.get(&n).and_then(|v| v.iter().find(|m| m.field.as_deref().is_some_and(|x| x == f.name || alias.contains(&x)))) {
                 if !r.synthesised {
                     let _ = write!(o, ",\"mark\":{}", jstr(m.action.label()));
                 }
             }
-            if edit {
+            if shape.edit {
                 if let Some(why) = crate::edit::read_only(r, f) {
                     let _ = write!(o, ",\"ro\":{}", jstr(why));
                 } else {
@@ -347,4 +378,47 @@ fn one(o: &mut String, r: &Rec, n: usize, first: &mut bool, field_marks: &HashMa
         }
         o.push_str("]}");
     }
+}
+
+fn names(o: &mut String, alias: &[&str]) {
+    if !alias.is_empty() {
+        let _ = write!(o, ",\"alias\":[{}]", alias.iter().map(|a| jstr(a)).collect::<Vec<_>>().join(","));
+    }
+}
+
+/// The record's ATDF fields, closing the record's object. A blank field is a missing one.
+fn atdf_fields(o: &mut String, r: &Rec, marks: Option<&Vec<&Mark>>, edit: bool) {
+    let texts = crate::atdf_view::texts(r);
+    o.push_str(",\"atdf\":true,\"fields\":[");
+    for (k, x) in crate::atdf_view::layout(r.kind()).iter().enumerate() {
+        if k > 0 {
+            o.push(',');
+        }
+        let _ = write!(o, "{{\"n\":{}", jstr(x.name));
+        if texts[k].is_empty() {
+            o.push_str(",\"v\":null,\"missing\":true");
+        } else {
+            let _ = write!(o, ",\"v\":{}", jstr(&text(&texts[k].chars().map(|c| c as u32 as u8).collect::<Vec<_>>())));
+        }
+        let alias = crate::atdf_view::stdf_names(x);
+        names(o, &alias);
+        // An issue names the field as ATDF does, or, from the value checks, as STDF does.
+        if let Some(m) = marks.and_then(|v| v.iter().find(|m| m.field.as_deref().is_some_and(|f| f == x.name || alias.contains(&f)))) {
+            if !r.synthesised {
+                let _ = write!(o, ",\"mark\":{}", jstr(m.action.label()));
+            }
+        }
+        if edit {
+            match crate::atdf_view::read_only(r, x) {
+                Some(why) => {
+                    let _ = write!(o, ",\"ro\":{}", jstr(why));
+                }
+                None => {
+                    let _ = write!(o, ",\"h\":{}", jstr(x.hint));
+                }
+            }
+        }
+        o.push('}');
+    }
+    o.push_str("]}");
 }

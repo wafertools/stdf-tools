@@ -262,6 +262,10 @@ gave is not changed, and files that were joined end to end are separated. Each f
 | Export   | Download the file as STDF or ATDF, CSV tables, and split by wafer or test head                       |
 | Report   | The summary or the repair report, as text or JSON, to copy or save                                   |
 
+On the Records tab, **Show as: ATDF | STDF** chooses between the two formats' fields. The ATDF view shows and edits each
+record under its ATDF field names, with letters in place of flag bytes; the STDF view shows the STDF fields. A file opens
+in the view of the format it is written in.
+
 To run the page on your own computer:
 
 ```

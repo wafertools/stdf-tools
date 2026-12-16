@@ -32,12 +32,15 @@ pub struct Repaired {
     marks: Vec<Vec<Mark>>,
     before: Option<Before>,
     /// The last search: (file, record type, text) and the positions it found.
-    found: Option<(usize, String, String, Vec<u32>, bool)>,
+    found: Option<Found>,
     /// Record types of one file, as JSON.
     types: Option<(usize, String)>,
     format: Format,
     ext: &'static str,
 }
+
+/// A search's file, record type, view and text, the positions it found, and whether there were more.
+type Found = (usize, String, (bool, String), Vec<u32>, bool);
 
 /// The most matches a search keeps.
 const SEARCH_LIMIT: usize = 10_000;
@@ -75,11 +78,12 @@ impl Repaired {
         self.ext.to_string()
     }
     /// `count` records of piece `i` starting at `from`, as JSON with each value as text and a mark on each value the tool wrote.
-    /// With `edit`, each field also carries what it accepts, or why it cannot be edited.
-    pub fn records_json(&self, i: usize, from: usize, count: usize, edit: bool) -> String {
+    /// With `edit`, each field also carries what it accepts, or why it cannot be edited. With `atdf`, the fields are the
+    /// ATDF ones, for the records ATDF has a form for.
+    pub fn records_json(&self, i: usize, from: usize, count: usize, edit: bool, atdf: bool) -> String {
         match self.out.groups.get(i) {
             Some(g) => {
-                inspect::records_json(g, &self.datas[self.src[i]], self.out.order, &self.marks[i], from, count, edit)
+                inspect::records_json(g, &self.datas[self.src[i]], self.out.order, &self.marks[i], from, count, inspect::Shape { edit, atdf })
             }
             None => "{\"total\":0,\"records\":[]}".into(),
         }
@@ -137,27 +141,27 @@ impl Repaired {
 
     /// Search piece `i`: `kind` is a record type or empty, `text` is searched for in field names and values (or
     /// `FIELD=text`). Answers `{"count":N,"capped":bool}`; `found_json` then pages the matches.
-    pub fn search(&mut self, i: usize, kind: &str, text: &str) -> String {
+    pub fn search(&mut self, i: usize, kind: &str, text: &str, atdf: bool) -> String {
         if let Some((p, k, t, idx, capped)) = &self.found {
-            if *p == i && k == kind && t == text {
+            if *p == i && k == kind && t == &(atdf, text.to_string()) {
                 return format!("{{\"count\":{},\"capped\":{capped}}}", idx.len());
             }
         }
         let Some(g) = self.out.groups.get(i) else { return "{\"count\":0,\"capped\":false}".into() };
-        let q = inspect::Query::new(kind, text);
+        let q = inspect::Query::new(kind, text, atdf);
         let (idx, capped) = inspect::search(g, &self.datas[self.src[i]], self.out.order, &q, SEARCH_LIMIT);
         let r = format!("{{\"count\":{},\"capped\":{capped}}}", idx.len());
-        self.found = Some((i, kind.to_string(), text.to_string(), idx, capped));
+        self.found = Some((i, kind.to_string(), (atdf, text.to_string()), idx, capped));
         r
     }
 
     /// `count` of the records the last search found, from the `from`th, as JSON like `records_json`.
-    pub fn found_json(&self, i: usize, from: usize, count: usize, edit: bool) -> String {
+    pub fn found_json(&self, i: usize, from: usize, count: usize, edit: bool, atdf: bool) -> String {
         match (&self.found, self.out.groups.get(i)) {
             (Some((p, _, _, idx, capped)), Some(g)) if *p == i => {
                 let end = (from + count).min(idx.len());
                 let page = if from < end { &idx[from..end] } else { &idx[0..0] };
-                let j = inspect::records_at_json(g, &self.datas[self.src[i]], self.out.order, &self.marks[i], page, edit);
+                let j = inspect::records_at_json(g, &self.datas[self.src[i]], self.out.order, &self.marks[i], page, inspect::Shape { edit, atdf });
                 // The total is the number of matches, not the page.
                 j.replacen(&format!("\"total\":{}", page.len()), &format!("\"total\":{},\"capped\":{capped}", idx.len()), 1)
             }
@@ -176,6 +180,7 @@ impl Repaired {
         let change = match kind {
             "set" => edit::Change::Set(text.to_string()),
             "missing" => edit::Change::Missing,
+            "atdf" => edit::Change::Atdf(text.to_string()),
             _ => return "{\"ok\":true,\"shown\":\"\"}".into(),
         };
         let Some(p) = self.out.pieces.get(piece) else { return "{\"ok\":false,\"error\":\"no such file\"}".into() };
@@ -231,7 +236,7 @@ impl Repaired {
         let mut wanted: Vec<(u64, String)> = Vec::new();
         let mut goals: Vec<Goal> = Vec::new();
         for m in &was.marks[piece] {
-            let replaced = patched.notes.iter().any(|n| n.old_index == m.index && n.field == m.field && n.action == Action::Edited);
+            let replaced = patched.notes.iter().any(|n| n.old_index == m.index && n.field.as_deref().zip(m.field.as_deref()).is_some_and(|(a, b)| crate::atdf_view::same_field(&n.record, a, b)) && n.action == Action::Edited);
             if let (Some(&at), false) = (patched.moved.get(&m.index), replaced) {
                 wanted.push((at, m.rec.clone()));
                 goals.push(Goal::Mark(m.field.clone(), m.action));

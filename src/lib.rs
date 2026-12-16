@@ -3,6 +3,7 @@
 //! Every check, default and repair traces to a section of the specifications in `specs/`; the report names it.
 
 pub mod atdf;
+mod atdf_view;
 pub mod check;
 pub mod combine;
 pub mod edit;

@@ -233,3 +233,6 @@ input[type=checkbox]:checked { background: var(--btn); border-color: var(--btn);
 input[type=checkbox]:checked::after { content: ''; width: 4px; height: 8px; border: solid var(--btn-text); border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg); }
 input[type=checkbox]:disabled { opacity: .5; cursor: default; }
 @media (forced-colors: active) { input[type=checkbox] { appearance: auto; -webkit-appearance: auto; } input[type=checkbox]:checked::after { content: none; } }
+.views { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
+.views > span { color: var(--text3); }
+.bar .pager { flex-wrap: wrap; }
