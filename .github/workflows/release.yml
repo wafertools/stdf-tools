@@ -1,6 +1,6 @@
-name: Release desktop app
+name: Release
 
-# A tag such as v0.2.0 builds the installers for each system and publishes them as a GitHub release. The release stays a
+# A tag such as v0.2.0 builds the desktop installers and the command line packages and publishes them as a GitHub release. The release stays a
 # draft until every build has uploaded its files. Run by hand, it only builds, and keeps the installers as workflow
 # artifacts.
 on:
@@ -38,7 +38,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > notes.md <<'EOF'
-          ## Which download do I need?
+          ## Desktop app
 
           | Your system | Download |
           | --- | --- |
@@ -54,6 +54,23 @@ jobs:
 
           No install needed: the [browser version](https://wafertools.github.io/stdf-tools/) does the same work, and your
           files stay on your computer.
+
+          ## Command line
+
+          Linux and macOS:
+
+          ```
+          curl -fsSL https://raw.githubusercontent.com/wafertools/stdf-tools/main/scripts/install.sh | sh
+          ```
+
+          Windows (PowerShell):
+
+          ```
+          irm https://raw.githubusercontent.com/wafertools/stdf-tools/main/scripts/install.ps1 | iex
+          ```
+
+          Or download `stdf-tools-cli-VERSION-…` for your system: `.deb`, `.rpm`, `.tar.gz` or `.zip`. The Linux programs
+          need no system libraries, so they also run on older systems such as RHEL 8.
           EOF
           sed -i "s/VERSION/${GITHUB_REF_NAME#v}/g" notes.md
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
@@ -135,13 +152,84 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$GITHUB_REF_NAME" stage/* --clobber --repo "$GITHUB_REPOSITORY"
 
+  cli:
+    needs: [test, draft]
+    if: ${{ !cancelled() && needs.test.result == 'success' && needs.draft.result != 'failure' }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            targets: x86_64-unknown-linux-musl
+          - os: ubuntu-22.04-arm
+            targets: aarch64-unknown-linux-musl
+          - os: windows-latest
+            targets: x86_64-pc-windows-msvc
+          - os: macos-latest
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the packaging tools
+        if: runner.os == 'Linux'
+        run: cargo install cargo-deb cargo-generate-rpm --locked
+      - name: Build and package
+        shell: bash
+        env:
+          TARGETS: ${{ matrix.targets }}
+          # The Windows program carries the C runtime with it, so there is nothing else to install.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: scripts/package-cli.sh $TARGETS
+      - name: Try the Linux and macOS install script
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          cp -r stage try && (cd try && shasum -a 256 -- * > SHA256SUMS)
+          STDF_TOOLS_VERSION=$version STDF_TOOLS_URL="file://$PWD/try" INSTALL_DIR="$PWD/installed" sh scripts/install.sh
+          installed/stdf-tools inspect examples/input/valid.stdf
+      - name: Try the Windows install script
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"')[0].Matches.Groups[1].Value
+          Copy-Item -Recurse stage try
+          Get-ChildItem try | ForEach-Object { "$((Get-FileHash $_).Hash.ToLower())  $($_.Name)" } | Set-Content SHA256SUMS
+          Move-Item SHA256SUMS try
+          $env:STDF_TOOLS_VERSION = $version
+          $env:STDF_TOOLS_URL = "$PWD\try"
+          $env:INSTALL_DIR = "$PWD\installed"
+          ./scripts/install.ps1
+          ./installed/stdf-tools.exe inspect examples/input/valid.stdf
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cli-${{ matrix.os }}
+          path: stage/*
+      - name: Add the packages to the release
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" stage/* --clobber --repo "$GITHUB_REPOSITORY"
+
   publish:
-    needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' && github.ref_type == 'tag' }}
+    needs: [build, cli]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.cli.result == 'success' && github.ref_type == 'tag' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - env:
+      - name: Add the checksums and publish
+        env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest --repo "$GITHUB_REPOSITORY"
+        run: |
+          set -euo pipefail
+          gh release download "$GITHUB_REF_NAME" --dir files --repo "$GITHUB_REPOSITORY"
+          (cd files && rm -f SHA256SUMS && sha256sum -- * > ../SHA256SUMS)
+          gh release upload "$GITHUB_REF_NAME" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest --repo "$GITHUB_REPOSITORY"

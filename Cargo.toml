@@ -45,3 +45,23 @@ wasm-opt = ["-O3"]
 [profile.release]
 lto = true
 codegen-units = 1
+
+# The command line packages. They are named stdf-tools-cli so that they can sit beside the desktop app's package.
+[package.metadata.deb]
+name = "stdf-tools-cli"
+maintainer = "Paul Robins"
+section = "utils"
+depends = ""
+extended-description = "Inspect, repair, convert, export, split and merge STDF and ATDF test data files."
+assets = [
+  ["target/release/stdf-tools", "usr/bin/", "755"],
+  ["LICENSE", "usr/share/doc/stdf-tools-cli/copyright", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "stdf-tools-cli"
+auto-req = "no"
+assets = [
+  { source = "target/release/stdf-tools", dest = "/usr/bin/stdf-tools", mode = "755" },
+  { source = "LICENSE", dest = "/usr/share/doc/stdf-tools-cli/LICENSE", mode = "644" },
+]

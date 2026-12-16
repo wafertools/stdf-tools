@@ -12,7 +12,7 @@ Tools for STDF and ATDF test data files, as a command-line program, a web page a
 Use it in your browser at <https://wafertools.github.io/stdf-tools/>: files are read on your computer and are never
 uploaded. See [In the browser](#in-the-browser) and [Desktop app](#desktop-app).
 
-On the command line:
+On the command line (see [Installing the command line program](#installing-the-command-line-program)):
 
 ```
 stdf-tools inspect in.stdf
@@ -28,6 +28,34 @@ The program was first released as `stdf-repair`; that command still works and is
 
 Every check, default and repair follows a section of the specifications. The report names that section for each defect,
 so nothing in the tool is a guess about what a file "should" contain.
+
+## Installing the command line program
+
+Linux and macOS:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/wafertools/stdf-tools/main/scripts/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/wafertools/stdf-tools/main/scripts/install.ps1 | iex
+```
+
+The scripts take the latest release, check it against the release's `SHA256SUMS`, and need no administrator rights.
+Linux and macOS get it in `~/.local/bin`, Windows in `%LOCALAPPDATA%\Programs\stdf-tools`; set `INSTALL_DIR` for
+another folder.
+
+The [releases page](https://github.com/wafertools/stdf-tools/releases) also has `stdf-tools-cli` files to download:
+`.deb`, `.rpm` and `.tar.gz` for Linux (Intel/AMD and ARM), `.zip` for Windows and `.tar.gz` for macOS. The Linux
+program is statically linked, so it needs no system libraries.
+
+```bash
+sudo apt install ./stdf-tools-cli-VERSION-linux-x86_64.deb
+```
+
+To build it from source instead: `cargo install --git https://github.com/wafertools/stdf-tools`.
 
 ## Specifications
 
@@ -258,7 +286,7 @@ npm run build    # installers for this system, in src-tauri/target/release/bundl
 Building needs Rust, Node and the [Tauri system libraries](https://tauri.app/start/prerequisites/).
 
 Installers for Windows, macOS and Linux are on the [releases page](https://github.com/wafertools/stdf-tools/releases).
-The "Release desktop app" workflow builds and publishes them when a version tag such as `v0.2.0` is pushed; run by
+The "Release" workflow builds and publishes them when a version tag such as `v0.2.0` is pushed; run by
 hand, it only builds them.
 
 ### Installing past security warnings
