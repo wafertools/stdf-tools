@@ -1,5 +1,4 @@
-//! STDF record layouts, written from the specifications in `~/projects/wafertools/specs`:
-//! `STDF-v4-spec.pdf` ("V4") and `stdf_V4-2007_spec.pdf` ("V4-2007").
+//! STDF record layouts, written from the STDF V4 ("V4") and STDF V4-2007 ("V4-2007") specifications.
 //!
 //! One copy of every layout. Each record lists its fields in the spec's order as `NAME:TYPE[:COUNT_FIELD][?MISSING]`.
 //!

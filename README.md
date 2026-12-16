@@ -31,16 +31,11 @@ so nothing in the tool is a guess about what a file "should" contain.
 
 ## Specifications
 
-The specifications are read from `~/projects/wafertools/specs`. This is every file in that folder:
-
-| File                                                        | Used for                                         |
-| ----------------------------------------------------------- | ------------------------------------------------ |
-| `STDF-v4-spec.pdf`                                          | STDF V4 record layouts, rules and data types     |
-| `stdf_V4-2007_spec.pdf`                                     | STDF V4-2007 additions (VUR, PSR, NMR, CNR, SSR, CDR, STR) |
-| `ATDF-spec.pdf`                                             | ATDF V5.00.00 (ATDF version 2) record layouts and rules |
-| `AEC_Q001_Rev_D.pdf`                                        | Not used: automotive part average testing        |
-| `SEMF-v1-spec.pdf`                                          | Not used: a different file format               |
-| `T6_1 AEC 2025 EU Workshop - NXP-Ippon Innovation.pdf`      | Not used: workshop slides                        |
+| Specification         | Used for                                                    |
+| --------------------- | ----------------------------------------------------------- |
+| STDF V4               | STDF V4 record layouts, rules and data types                |
+| STDF V4-2007          | STDF V4-2007 additions (VUR, PSR, NMR, CNR, SSR, CDR, STR)  |
+| ATDF V5.00.00         | ATDF (version 2) record layouts and rules                   |
 
 Page references in the report look like `STDF V4 p.18-20` or `ATDF p.2-34 to 2-37`.
 

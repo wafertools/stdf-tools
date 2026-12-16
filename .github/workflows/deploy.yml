@@ -40,6 +40,8 @@ jobs:
         run: wasm-pack build -t web --release --out-dir web/pkg --no-default-features --features wasm
       - name: Remove files the page does not need
         run: rm -f web/pkg/.gitignore web/pkg/package.json web/pkg/README.md
+      - name: Stamp the files with this version
+        run: python3 scripts/stamp.py web "${GITHUB_SHA::12}"
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v5
         with:
