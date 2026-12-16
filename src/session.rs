@@ -99,6 +99,7 @@ impl Session {
         let m = Ask(&v);
         let id = m.id();
         match m.str("type") {
+            "about" => Ok(Reply::json(json!({ "type": "about", "version": env!("CARGO_PKG_VERSION"), "built": env!("STDF_TOOLS_BUILT") }))),
             "unzip" => {
                 let z = engine::unzip(&data)?;
                 let names: Vec<String> = (0..z.count()).map(|i| z.name(i)).collect();

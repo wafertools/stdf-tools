@@ -15,7 +15,7 @@ pub fn is_zip(data: &[u8]) -> bool {
 }
 
 /// The file name to use for the archive entry `path`, or `None` when it is not an STDF or ATDF file.
-fn wanted(path: &str) -> Option<String> {
+pub fn wanted(path: &str) -> Option<String> {
     if path.ends_with('/') || path.split(['/', '\\']).any(|p| p == "__MACOSX") {
         return None;
     }

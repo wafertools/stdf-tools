@@ -1,6 +1,8 @@
 import { zip } from './zip.js';
 import { initTheme } from './theme.js';
 import { createEngine, pathFile } from './engine.js';
+import { initHelp, openGuide } from './help.js';
+import * as log from './log.js';
 
 const $ = (id) => document.getElementById(id);
 initTheme($('theme'));
@@ -24,12 +26,22 @@ worker.onmessage = (e) => {
   waiting.delete(m.req ?? `r${m.id}`);
   m.type === 'error' ? w.reject(new Error(m.message)) : w.resolve(m);
 };
-worker.onerror = (e) => alert('The engine could not start: ' + (e.message || 'unknown error'));
+worker.onerror = (e) => {
+  log.record({ what: 'engine', error: e.message || 'unknown error' });
+  alert('The engine could not start: ' + (e.message || 'unknown error'));
+};
+window.addEventListener('error', (e) => log.record({ what: 'page', error: `${e.message} (${String(e.filename).split('/').pop()}:${e.lineno})` }));
+window.addEventListener('unhandledrejection', (e) => log.record({ what: 'page', error: e.reason?.message || e.reason }));
 
 function ask(msg, transfer, key) {
   const req = key ?? nextReq++;
+  if (msg.name) log.hide(msg.path, msg.name);
+  const t0 = performance.now();
+  // Noted before sending: the bytes of a file go with the message.
+  const entry = { what: msg.type, file: msg.id, bytes: msg.id != null ? files.get(msg.id)?.file.size : undefined };
+  const note = (error) => log.record({ ...entry, seconds: (performance.now() - t0) / 1000, error });
   return new Promise((resolve, reject) => {
-    waiting.set(req, { resolve, reject });
+    waiting.set(req, { resolve: (m) => { note(); resolve(m); }, reject: (e) => { note(e.message); reject(e); } });
     worker.postMessage({ ...msg, req }, transfer || []);
   });
 }
@@ -52,7 +64,48 @@ const num = (n) => (n == null ? '–' : Number(n).toLocaleString('en-GB'));
 const plural = (n, word) => `${num(n)} ${word}${n === 1 ? '' : 's'}`;
 const when = (t) => (t ? new Date(t * 1000).toISOString().slice(0, 19).replace('T', ' ') : '–');
 const say = (text) => { $('live').textContent = ''; setTimeout(() => { $('live').textContent = text; }, 30); };
-const busy = (text) => { $('busy').hidden = !text; if (text) $('busy-text').textContent = text; };
+// The overlay shown while the engine works. It appears only if the work takes a moment, so quick work does not flash,
+// and then counts the seconds, so that a long job is seen to be running. While it is up the page behind it is inert.
+const WAIT_MS = 250;
+let busySince = 0;
+let busyShow = 0;
+let busyTick = 0;
+function busy(text) {
+  const behind = [document.querySelector('header'), $('start'), $('results')];
+  if (!text) {
+    clearTimeout(busyShow);
+    clearInterval(busyTick);
+    busySince = 0;
+    $('busy').hidden = true;
+    for (const n of behind) n.inert = false;
+    return;
+  }
+  $('busy-text').textContent = text;
+  if (busySince) return;
+  busySince = performance.now();
+  $('busy-time').textContent = '';
+  busyShow = setTimeout(() => {
+    $('busy').hidden = false;
+    for (const n of behind) n.inert = true;
+  }, WAIT_MS);
+  busyTick = setInterval(() => {
+    const s = Math.floor((performance.now() - busySince) / 1000);
+    if (s >= 2) $('busy-time').textContent = ` ${s} s`;
+  }, 500);
+}
+
+// Do a piece of work behind the overlay. A failure is reported, and the overlay goes either way.
+async function working(text, work) {
+  busy(text);
+  try {
+    return await work();
+  } catch (err) {
+    alert(`${text.replace(/…$/, '')} failed: ${err.message || err}`);
+    return undefined;
+  } finally {
+    busy('');
+  }
+}
 
 const HEALTH = ['Clean', 'Repairable', 'Unreadable'];
 const defaultOpts = () => ({ format: 'auto', to: 'keep', synthesise: true, dropUnknown: false, dropUnclosed: false, addSummaries: false, addAtr: true });
@@ -65,7 +118,9 @@ function tabset(label, names, active, idBase, onOpen) {
   const btns = names.map((n) => el('button', { role: 'tab', type: 'button', id: slug(n), 'aria-controls': idBase + '-panel', onclick: () => open(n) }, n));
   list.append(...btns);
   let token = 0;
+  let now = active;
   const open = (n) => {
+    now = n;
     btns.forEach((b) => { const on = b.textContent === n; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; });
     // On a narrow screen the tab row scrolls sideways; keep the open tab in view.
     const sel = btns.find((b) => b.textContent === n);
@@ -84,8 +139,12 @@ function tabset(label, names, active, idBase, onOpen) {
     btns[to].focus();
     open(btns[to].textContent);
   });
-  return { list, panel, open, start: () => open(active) };
+  return { list, panel, open, start: () => open(active), current: () => now };
 }
+
+// The guide's section for each tab.
+const SECTIONS = { Inspect: 'inspect', Repair: 'repair', Records: 'records', Export: 'export', Split: 'split', Original: 'records' };
+initHelp({ button: $('help'), desktop, about: () => ask({ type: 'about' }) });
 
 // ---- start screen ----------------------------------------------------------------------------------------------
 const drop = $('drop');
@@ -100,7 +159,20 @@ async function choose() {
   if (!desktop) return $('pick').click();
   load((await desktop.core.invoke('pick_files')).map((f) => pathFile(desktop, f)));
 }
-desktop?.event.listen('files-dropped', (e) => { drop.classList.remove('over'); load(e.payload.map((f) => pathFile(desktop, f))); });
+desktop?.event.listen('files-dropping', () => busy('Looking for files…'));
+desktop?.event.listen('files-dropped', async (e) => {
+  drop.classList.remove('over');
+  busy('');
+  const { files: dropped, note } = e.payload;
+  await load(dropped.map((f) => pathFile(desktop, f)));
+  // What the app has to say about a dropped folder, beside anything loading the files said.
+  if (!note) return;
+  const warn = $('warn');
+  warn.textContent = warn.hidden ? note : `${warn.textContent} ${note}`;
+  warn.hidden = false;
+  say(warn.textContent);
+  if ($('start').hidden) alert(warn.textContent);
+});
 desktop?.event.listen('tauri://drag-enter', () => drop.classList.add('over'));
 desktop?.event.listen('tauri://drag-leave', () => drop.classList.remove('over'));
 $('pick').addEventListener('change', (e) => { const list = [...e.target.files]; e.target.value = ''; load(list); });
@@ -177,6 +249,7 @@ async function load(picked) {
     $('files-note').hidden = false;
     $('files-note').textContent = `Reading ${++n} of ${added.length}…`;
     say($('files-note').textContent);
+    busy(`Reading ${entry.file.name}${added.length > 1 ? ` (${n} of ${added.length})` : ''}…`);
     try {
       const { path } = entry.file;
       const buf = path ? undefined : await entry.file.arrayBuffer();
@@ -189,6 +262,7 @@ async function load(picked) {
     renderList();
     if (first && entry === added[0]) select(entry.id);
   }
+  busy('');
   $('files-note').hidden = true;
   say(`${plural(added.length, 'file')} read.`);
   memoryNote();
@@ -237,8 +311,7 @@ async function remove(id) {
 
 $('merge-open').addEventListener('click', openMerge);
 
-$('zip').addEventListener('click', async () => {
-  busy('Building the zip file…');
+$('zip').addEventListener('click', () => working('Building the zip file…', async () => {
   const out = [];
   const used = new Set();
   for (const [id, { file, res }] of files) {
@@ -250,18 +323,16 @@ $('zip').addEventListener('click', async () => {
     const { text } = await ask({ type: 'text', id });
     out.push({ name: unique(used, stem(file.name) + '.report.txt'), bytes: new TextEncoder().encode(text) });
   }
-  busy('');
   save(zip(out), 'stdf-tools-results.zip');
-});
+}));
 
 // Save a file the engine holds. The desktop app writes it straight from the engine, without passing it through the page.
-async function download(request, name, type = '') {
-  if (desktop) {
-    await ask({ ...request, saveAs: name }).catch((err) => alert(`${name} was not saved: ${err.message}`));
-    return;
-  }
-  const { bytes } = await ask(request);
-  save(new Blob([bytes], { type }), name);
+function download(request, name, type = '') {
+  return working(`Saving ${name}…`, async () => {
+    if (desktop) return ask({ ...request, saveAs: name });
+    const { bytes } = await ask(request);
+    save(new Blob([bytes], { type }), name);
+  });
 }
 function stem(name) { return name.replace(/\.(gz|bz2)$/i, '').replace(/\.(stdf|atdf|std|atd)$/i, ''); }
 function outName(name, res, p) {
@@ -326,10 +397,16 @@ function select(id, tab = 'Inspect', focus = true) {
     else if (name === 'Original') panel.append(originalView(file));
   });
   entry.show = (name) => tabs.open(name);
-  d.append(tabs.list);
+  // Help for the open tab, beside the tabs: the question is answered where it comes up.
+  const help = el('button', { type: 'button', class: 'help-here', onclick: () => openGuide(SECTIONS[tabs.current()]) }, '?');
+  const opened = () => help.setAttribute('aria-label', `Help: ${tabs.current()}`);
+  tabs.list.addEventListener('click', opened);
+  tabs.list.addEventListener('keydown', opened);
+  d.append(el('div', { class: 'tabrow' }, tabs.list, help));
   if (!readable) d.append(el('p', { class: 'hint' }, 'Repair and Records are not available because this file cannot be read.'));
   d.append(tabs.panel);
   tabs.start();
+  opened();
   if (focus) title.focus({ preventScroll: true });
 }
 
@@ -547,12 +624,12 @@ async function downloadCsv(entry, tableName) {
   await download({ type: 'export-bytes', id: entry.id, table: tableName }, `${stem(entry.file.name)}.${tableName}.csv`, 'text/csv');
 }
 
-async function downloadZip(entry, tabs) {
-  busy('Building the zip file…');
-  const out = [];
-  for (const t of tabs) out.push({ name: `${stem(entry.file.name)}.${t.name}.csv`, bytes: (await ask({ type: 'export-bytes', id: entry.id, table: t.name })).bytes });
-  busy('');
-  save(zip(out), `${stem(entry.file.name)}.tables.zip`);
+function downloadZip(entry, tabs) {
+  return working('Building the zip file…', async () => {
+    const out = [];
+    for (const t of tabs) out.push({ name: `${stem(entry.file.name)}.${t.name}.csv`, bytes: (await ask({ type: 'export-bytes', id: entry.id, table: t.name })).bytes });
+    save(zip(out), `${stem(entry.file.name)}.tables.zip`);
+  });
 }
 
 
@@ -567,12 +644,12 @@ function madeTable(key, made, caption) {
   return table(caption, ['File', 'Parts', 'Wafers', 'Size', ''], rows, [1, 2, 3]);
 }
 
-async function downloadMade(key, made, zipName) {
-  busy('Building the zip file…');
-  const out = [];
-  for (let i = 0; i < made.files.length; i++) out.push({ name: made.files[i].name, bytes: (await ask({ type: 'made-bytes', key, i })).bytes });
-  busy('');
-  save(zip(out), zipName);
+function downloadMade(key, made, zipName) {
+  return working('Building the zip file…', async () => {
+    const out = [];
+    for (let i = 0; i < made.files.length; i++) out.push({ name: made.files[i].name, bytes: (await ask({ type: 'made-bytes', key, i })).bytes });
+    save(zip(out), zipName);
+  });
 }
 
 function notesList(notes) {
@@ -643,7 +720,8 @@ async function drawMerge(focus = false) {
   d.textContent = '';
   const title = el('h2', { tabindex: '-1' }, 'Merge files');
   const back = el('button', { type: 'button', class: 'bare', onclick: () => { select([...files.keys()][0]); $('merge-open').focus(); } }, 'Back to files');
-  d.append(el('div', { class: 'actions' }, back), title,
+  const help = el('button', { type: 'button', class: 'help-here', 'aria-label': 'Help: Merge', onclick: () => openGuide('merge') }, '?');
+  d.append(el('div', { class: 'actions' }, back, help), title,
     el('p', { class: 'hint' }, 'Joins files of one lot into one complete file. The files are repaired with the default options first. Wafers are kept in the order below.'));
   const chosen = merge.order.filter((id) => merge.on.has(id));
   // 1. Choose and order
@@ -819,7 +897,7 @@ function repairResult(entry) {
       if (!(await confirm('Undo every edit and go back to the repaired file?'))) return;
       entry.bad = null;
       entry.exp = null;
-      Object.assign(res, await ask({ type: 'revert', id }));
+      await working('Reverting the edits…', async () => Object.assign(res, await ask({ type: 'revert', id })));
       select(id, 'Records', false);
     } }, 'Revert all edits'));
   }
@@ -900,8 +978,7 @@ const esc = (t) => t.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/\t/g,
 
 // Make one change at once: it is checked, applied and the file is checked again. Shows what was refused, if anything.
 async function applyNow(entry, id, piece, line, onError) {
-  $('busy').hidden = false;
-  $('busy-text').textContent = 'Applying the edit…';
+  busy('Applying the edit…');
   try {
     Object.assign(entry.res, await ask({ type: 'apply', id, piece, edits: line, opts: entry.opts }));
     entry.scroll = window.scrollY;
@@ -914,7 +991,7 @@ async function applyNow(entry, id, piece, line, onError) {
       return m === undefined ? l : `Record ${Number(i) + 1}${f ? ' · ' + f : ''}: ${m}`;
     }).join('\n'));
   } finally {
-    $('busy').hidden = true;
+    busy('');
   }
 }
 
@@ -968,7 +1045,8 @@ function recordsView(id, entry) {
   const load = async () => {
     const mine = ++seq;
     const on = searching();
-    if (on) { info.textContent = 'Searching…'; prev.disabled = next.disabled = true; }
+    info.textContent = on ? 'Searching…' : 'Loading…';
+    prev.disabled = next.disabled = true;
     const res = on ? await ask({ type: 'found', id, piece, kind: q.kind, text: q.text, from, count: PAGE, edit: ctx.editing })
       : await ask({ type: 'records', id, piece, from, count: PAGE, edit: ctx.editing });
     if (mine !== seq) return; // a newer request has been made since

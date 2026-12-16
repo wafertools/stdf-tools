@@ -7,15 +7,22 @@
 // No console window beside the app on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod files;
+mod window;
+
+use files::LastDirs;
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+/// Where the last panic happened, for the message the page shows and keeps: a release build on Windows has no console.
+static PANIC: Mutex<String> = Mutex::new(String::new());
 use stdf_tools::session::Session;
 use tauri::ipc::{InvokeBody, Request, Response};
-use tauri::{DragDropEvent, Emitter, Manager, State, WindowEvent};
+use tauri::{DragDropEvent, Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
 #[derive(Default)]
@@ -23,6 +30,8 @@ struct App {
     session: Arc<Mutex<Session>>,
     /// The files the page may read.
     chosen: Mutex<HashSet<PathBuf>>,
+    last_dirs: Mutex<LastDirs>,
+    window: Mutex<window::Keeper>,
 }
 
 #[derive(Clone, Serialize)]
@@ -58,11 +67,19 @@ fn allowed(app: &App, path: &str) -> Result<PathBuf, String> {
 
 /// Ask where to save, suggesting `name`, and write the bytes there. `false` when the dialog is closed.
 fn save(app: &tauri::AppHandle, name: String, bytes: &[u8]) -> Result<bool, String> {
-    let Some(path) = app.dialog().file().set_file_name(name).blocking_save_file() else {
+    let mut dialog = app.dialog().file();
+    if let Some((label, ext)) = files::save_filter(&name) {
+        dialog = dialog.add_filter(label, &[ext.as_str()]);
+    }
+    if let Some(dir) = app.state::<App>().last_dirs.lock().unwrap_or_else(|e| e.into_inner()).get("save") {
+        dialog = dialog.set_directory(dir);
+    }
+    let Some(path) = dialog.set_file_name(name).blocking_save_file() else {
         return Ok(false);
     };
     let path = path.into_path().map_err(|e| e.to_string())?;
     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    app.state::<App>().last_dirs.lock().unwrap_or_else(|e| e.into_inner()).remember("save", &path);
     Ok(true)
 }
 
@@ -103,14 +120,27 @@ async fn engine(handle: tauri::AppHandle, request: Request<'_>) -> Result<Respon
         Ok(Response::new(out))
     })
     .await
-    .map_err(|e| format!("the engine stopped: {e}"))?
+    .map_err(|e| {
+        let at = PANIC.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        format!("the engine stopped: {e} {at}")
+    })?
 }
 
 /// Choose files in the system's dialog. Async so that the blocking dialog is not opened on the main thread.
 #[tauri::command]
 async fn pick_files(handle: tauri::AppHandle) -> Result<Vec<Chosen>, String> {
-    let picked = handle.dialog().file().blocking_pick_files().unwrap_or_default();
-    Ok(allow(&handle.state::<App>(), picked.into_iter().filter_map(|p| p.into_path().ok())))
+    let app = handle.state::<App>();
+    let types = files::both_cases(&["stdf", "std", "atdf", "atd", "gz", "bz2", "zip"]);
+    let types: Vec<&str> = types.iter().map(String::as_str).collect();
+    let mut dialog = handle.dialog().file().add_filter("STDF and ATDF files", &types).add_filter("All files", &["*"]);
+    if let Some(dir) = app.last_dirs.lock().unwrap_or_else(|e| e.into_inner()).get("open") {
+        dialog = dialog.set_directory(dir);
+    }
+    let picked: Vec<PathBuf> = dialog.blocking_pick_files().unwrap_or_default().into_iter().filter_map(|p| p.into_path().ok()).collect();
+    if let Some(first) = picked.first() {
+        app.last_dirs.lock().unwrap_or_else(|e| e.into_inner()).remember("open", first);
+    }
+    Ok(allow(&app, picked))
 }
 
 /// Part of a chosen file, for the view of the file as it was given.
@@ -139,17 +169,81 @@ async fn save_file(handle: tauri::AppHandle, request: Request<'_>) -> Result<boo
     save(&handle, name, bytes)
 }
 
+/// What a drop on the window gave the page, and anything to tell the person about it.
+#[derive(Clone, Serialize)]
+struct Dropped {
+    files: Vec<Chosen>,
+    note: Option<String>,
+}
+
+/// Remove the GTK and locale variables a snap package (the snap build of VS Code, for one) gives the programs started
+/// from its terminal. They point GTK at libraries inside the snap, built against another system, and the app would stop
+/// before its window appeared. This runs first, while there is only one thread to read the environment.
+#[cfg(target_os = "linux")]
+fn strip_snap_variables() {
+    if std::env::var_os("SNAP").is_none() {
+        return;
+    }
+    for var in ["GTK_PATH", "GTK_EXE_PREFIX", "GDK_PIXBUF_MODULE_FILE", "GDK_PIXBUF_MODULEDIR", "GIO_MODULE_DIR", "GTK_IM_MODULE_FILE", "LOCPATH"] {
+        std::env::remove_var(var);
+    }
+}
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    strip_snap_variables();
+
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(l) = info.location() {
+            *PANIC.lock().unwrap_or_else(|e| e.into_inner()) = format!("(at {}:{})", l.file(), l.line());
+        }
+        print(info);
+    }));
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(App::default())
+        .setup(|app| {
+            if let Ok(dir) = app.path().app_config_dir() {
+                let state = app.state::<App>();
+                *state.last_dirs.lock().unwrap_or_else(|e| e.into_inner()) = LastDirs::read(dir.join("last-dirs.json"));
+                let keeper = window::Keeper::read(dir.join("window.json"));
+                if let Some(w) = app.get_webview_window("main") {
+                    keeper.restore(&w);
+                }
+                *state.window.lock().unwrap_or_else(|e| e.into_inner()) = keeper;
+            }
+            Ok(())
+        })
         .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. }) {
+                if let Some(w) = window.get_webview_window(window.label()) {
+                    window.state::<App>().window.lock().unwrap_or_else(|e| e.into_inner()).note(&w);
+                }
+            }
             if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
-                let files = allow(&window.state::<App>(), paths.clone());
-                let _ = window.emit("files-dropped", files);
+                let app = window.state::<App>();
+                if let Some(first) = paths.first() {
+                    app.last_dirs.lock().unwrap_or_else(|e| e.into_inner()).remember("open", first);
+                }
+                // Searching a folder can take a while on a network share, so not on the window's own thread.
+                let (window, paths) = (window.clone(), paths.clone());
+                let _ = window.emit("files-dropping", ());
+                tauri::async_runtime::spawn_blocking(move || {
+                    let (found, note) = files::expand(&paths);
+                    let files = allow(&window.state::<App>(), found);
+                    let _ = window.emit("files-dropped", Dropped { files, note });
+                });
             }
         })
         .invoke_handler(tauri::generate_handler![engine, pick_files, read_slice, save_file])
-        .run(tauri::generate_context!())
-        .expect("error while running stdf-tools");
+        .build(tauri::generate_context!())
+        .expect("error while starting stdf-tools")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                app.state::<App>().window.lock().unwrap_or_else(|e| e.into_inner()).write();
+            }
+        });
 }

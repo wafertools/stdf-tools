@@ -56,6 +56,14 @@ fn a_file_is_split_and_forgotten() {
 }
 
 #[test]
+fn the_engine_says_which_it_is() {
+    let (r, _) = ask(&mut Session::new(), json!({ "type": "about" }));
+    assert_eq!(r["version"], env!("CARGO_PKG_VERSION"));
+    let built = r["built"].as_str().unwrap();
+    assert!(built.len() == 10 && built.starts_with("20"), "{built}");
+}
+
+#[test]
 fn a_bad_request_is_an_error_not_a_panic() {
     let mut s = Session::new();
     assert!(s.handle("not json", Vec::new()).is_err());

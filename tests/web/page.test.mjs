@@ -351,9 +351,11 @@ test('in the desktop app, saving goes through the app and confirms are awaited',
   await page.addInitScript((disk) => {
     window.savedCalls = [];
     const listeners = {};
-    window.dropOnWindow = (path) => listeners['files-dropped']({ payload: [{ path, name: path.split('/').pop(), size: disk[path].length }] });
+    window.dropOnWindow = (path) => listeners['files-dropped']({ payload: { files: [{ path, name: path.split('/').pop(), size: disk[path].length }], note: null } });
+    window.dropEmptyFolder = () => listeners['files-dropped']({ payload: { files: [], note: 'No STDF, ATDF or zip files in that folder.' } });
     let session;
     const engine = async (body) => {
+      if (window.slow) await new Promise((r) => setTimeout(r, window.slow));
       session ??= import('./pkg/stdf_tools.js').then(async (m) => { await m.default(); return new m.Engine(); });
       const n = new DataView(body.buffer).getUint32(0, true);
       const request = JSON.parse(new TextDecoder().decode(body.subarray(4, 4 + n)));
@@ -372,6 +374,7 @@ test('in the desktop app, saving goes through the app and confirms are awaited',
       core: {
         invoke: async (cmd, arg, options) => {
           if (cmd === 'engine') return engine(arg);
+          if (cmd === 'plugin:opener|open_url') { window.savedCalls.push([cmd, arg.url, 0]); return; }
           if (cmd === 'pick_files') return [{ path: '/disk/valid.stdf', name: 'valid.stdf', size: disk['/disk/valid.stdf'].length }];
           if (cmd === 'read_slice') return new Uint8Array(disk[arg.path].slice(arg.from, arg.to)).buffer;
           window.savedCalls.push([cmd, decodeURIComponent(options.headers['x-file-name']), arg.length]);
@@ -383,6 +386,9 @@ test('in the desktop app, saving goes through the app and confirms are awaited',
     window.confirm = async () => false;
   }, { '/disk/valid.stdf': [...file], '/disk/drop_PCR.stdf': [...second] });
   await page.reload();
+  // A dropped folder with nothing to open says so.
+  await page.evaluate(() => window.dropEmptyFolder());
+  await page.getByText('No STDF, ATDF or zip files in that folder.').first().waitFor();
   // Chosen in the app's dialog, and dropped on its window: both arrive as paths.
   await page.locator('#drop').click();
   await page.getByRole('button', { name: 'Summary (text)' }).click();
@@ -390,7 +396,12 @@ test('in the desktop app, saving goes through the app and confirms are awaited',
   const [cmd, name, length] = await page.evaluate(() => window.savedCalls[0]);
   assert.deepEqual([cmd, name], ['save_file', 'valid.summary.txt']);
   assert.ok(length > 0);
-  await page.evaluate(() => window.dropOnWindow('/disk/drop_PCR.stdf'));
+  // Slow work is seen to be running: the overlay counts the seconds, and the page behind it takes no input.
+  await page.evaluate(() => { window.slow = 2600; window.dropOnWindow('/disk/drop_PCR.stdf'); });
+  await page.getByText(/Reading drop_PCR\.stdf…\s*2 s/).waitFor();
+  assert.equal(await page.evaluate(() => document.querySelector('header').inert), true);
+  await page.locator('#busy').waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(() => { window.slow = 0; return document.querySelector('header').inert; }), false);
   await page.getByText('drop_PCR.stdf', { exact: true }).first().click();
   await page.getByRole('heading', { name: 'drop_PCR.stdf' }).waitFor();
   await page.getByRole('button', { name: /^Repair this file/ }).click();
@@ -400,6 +411,82 @@ test('in the desktop app, saving goes through the app and confirms are awaited',
   const [from, saved, bytes] = await page.evaluate(() => window.savedCalls[1]);
   assert.deepEqual([from, saved.endsWith('.stdf')], ['engine', true]);
   assert.ok(bytes > second.length - 200);
+  // A link would replace the app's window, so the app is asked to open it in the browser.
+  await page.getByRole('button', { name: 'Help', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'About stdf-tools' }).click();
+  await page.getByRole('link', { name: 'Source code' }).click();
+  await page.waitForFunction(() => window.savedCalls.length === 3);
+  assert.equal((await page.evaluate(() => window.savedCalls[2]))[1], 'https://github.com/wafertools/stdf-tools');
+  await page.close();
+  assert.deepEqual(problems, []);
+});
+
+test('Help opens the guide, About and the diagnostic information, by keyboard too', async () => {
+  const { page, problems } = await fresh();
+  const help = page.getByRole('button', { name: 'Help', exact: true });
+  await help.focus();
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await help.getAttribute('aria-expanded'), 'true');
+  await page.keyboard.press('End');
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'About stdf-tools');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'help');
+  assert.equal(await page.getByRole('menu').count(), 0);
+
+  // The "?" beside the tabs opens the guide at the section for the open tab, and every tab has one to open at.
+  await page.setInputFiles('#pick', join(inputs, 'drop_PCR.stdf'));
+  for (const tab of ['Inspect', 'Repair', 'Records', 'Export', 'Split', 'Original']) {
+    await page.getByRole('tab', { name: tab }).click();
+    await page.locator('#busy').waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: `Help: ${tab}` }).click();
+    await page.locator('dialog .guide, dialog.wide').first().waitFor();
+    const at = await page.evaluate(() => document.activeElement.id);
+    assert.equal(at, tab === 'Original' ? 'records' : tab.toLowerCase(), tab);
+    await page.keyboard.press('Escape');
+    await page.locator('dialog').waitFor({ state: 'detached' });
+  }
+
+  await help.click();
+  await page.getByRole('menuitem', { name: 'About stdf-tools' }).click();
+  const version = readFileSync(join(root, 'Cargo.toml'), 'utf8').match(/^version = "(.+)"/m)[1];
+  await page.locator('dialog dd', { hasText: version }).waitFor();
+  await page.getByRole('button', { name: 'Close' }).click();
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'help');
+
+  // What was done is there to copy, and nothing names the file.
+  await help.click();
+  await page.getByRole('menuitem', { name: /diagnostic/ }).click();
+  const text = await page.getByRole('textbox', { name: 'Diagnostic information' }).inputValue();
+  assert.match(text, /load +file 1 +[\d.]+ MB +[\d.]+ s/);
+  assert.match(text, /Engine: WebAssembly/);
+  assert.doesNotMatch(text, /drop_PCR/i);
+  await page.close();
+  assert.deepEqual(problems, []);
+});
+
+test('a name or path in an error is left out of the diagnostic information', async () => {
+  const { page, problems } = await fresh();
+  const out = await page.evaluate(async () => {
+    const log = await import('./log.js');
+    log.hide('My Secret Lot.dat');
+    return [
+      'cannot read /home/qzv/lots/AB12.stdf: denied',
+      'C:\\Users\\qzv\\AB12.std.gz was not chosen',
+      'My Secret Lot.dat: cannot decompress',
+      'engine stopped (at /home/ci/.cargo/registry/src/x/zip-9.0/src/read.rs:12)',
+    ].map(log.scrub);
+  });
+  assert.doesNotMatch(out.join('\n'), /qzv|AB12|Secret|registry/);
+  assert.match(out[3], /read\.rs:12/);
+  await page.close();
+  assert.deepEqual(problems, []);
+});
+
+test('the guide reads on its own, and each of its contents links leads somewhere', async () => {
+  const { page, problems } = await fresh();
+  await page.goto(page.url().replace(/[^/]*$/, 'help.html'));
+  const missing = await page.evaluate(() => [...document.querySelectorAll('a[href^="#"]')].filter((a) => !document.querySelector(a.getAttribute('href'))).map((a) => a.textContent));
+  assert.deepEqual(missing, []);
   await page.close();
   assert.deepEqual(problems, []);
 });

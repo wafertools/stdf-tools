@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stdf-tools user guide</title>
+<meta name="description" content="How to inspect, repair, convert, export, split and merge STDF and ATDF test data files with stdf-tools.">
+<link rel="icon" href="assets/favicon.ico" sizes="any">
+<script>
+  try {
+    var saved = localStorage.getItem('stdf-tools:theme');
+    if (saved && saved !== 'auto' && /^[a-z-]+$/.test(saved)) document.documentElement.setAttribute('data-theme', saved);
+  } catch (e) { /* storage may be blocked; the page then follows the system */ }
+</script>
+<link rel="stylesheet" href="themes.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <img src="assets/wafertools-icon-24.svg" width="24" height="24" alt="">
+  <h1>stdf-tools user guide</h1>
+  <span class="grow"></span>
+  <a href="./">Open stdf-tools</a>
+</header>
+<main class="guide">
+
+<nav aria-label="Contents">
+  <ul>
+    <li><a href="#files">Opening files</a></li>
+    <li><a href="#inspect">Inspect</a></li>
+    <li><a href="#repair">Repair</a></li>
+    <li><a href="#records">Records and editing</a></li>
+    <li><a href="#export">Export</a></li>
+    <li><a href="#split">Split</a></li>
+    <li><a href="#merge">Merge</a></li>
+    <li><a href="#desktop">Desktop app</a></li>
+    <li><a href="#limits">Limits and privacy</a></li>
+    <li><a href="#trouble">If something goes wrong</a></li>
+  </ul>
+</nav>
+
+<section id="files">
+<h2>Opening files</h2>
+<p>Drop files on the page, or click the box to choose them. stdf-tools reads STDF (V4 and V4-2007, either byte order)
+and ATDF. Compressed files (.gz, .bz2) are opened as they are. In a zip archive, each STDF or ATDF file becomes a file
+of its own.</p>
+<p>Use <b>Add files</b> to open more, and <b>Start again</b> to clear the list. Your own files are never changed: every
+result is a new file that you download.</p>
+<p>A file that holds several files joined end to end is split into separate results.</p>
+</section>
+
+<section id="inspect">
+<h2>Inspect</h2>
+<p>Inspect shows what a file holds, without changing it: its health, lot and tester details, parts and yield, wafers,
+bins and tests. Counts are measured from the records. Where the file states a different count, both are shown.</p>
+<p>The health is one of:</p>
+<ul>
+  <li><b>Clean:</b> the file follows the specification.</li>
+  <li><b>Repairable:</b> something is wrong, and Repair can produce a valid file.</li>
+  <li><b>Unreadable:</b> the file cannot be recovered.</li>
+</ul>
+<p>Inspect also lists what most files hold but this one does not, such as bin and test summary records. The
+specification does not require them, so they do not change the health. Where they can be counted from the file's own
+parts and results, a button adds them.</p>
+<p>The summary can be downloaded as text or JSON.</p>
+</section>
+
+<section id="repair">
+<h2>Repair</h2>
+<p>Repair writes a new, valid file and a report. The report lists every change, with the section of the specification
+it follows.</p>
+<p>It mends damaged record lengths and cut-off files, values that break the rules, and missing structure: the first and
+last records, part and wafer pairs, and the part counts.</p>
+<h3>Placeholders are not measurements</h3>
+<p>Where the specification has a way to say "missing", that is used. Where it does not (for example a required hard
+bin), a placeholder is written and the report says <b>placeholder</b>. Do not read a placeholder as a real value.</p>
+<h3>Options</h3>
+<ul>
+  <li><b>Input format:</b> normally decided from the content.</li>
+  <li><b>Convert to:</b> keep the input's format, or write STDF or ATDF. Some records exist only in STDF V4-2007; they
+  are left out of ATDF, and the report says so.</li>
+  <li><b>Add records the file is missing:</b> adds those the specification requires.</li>
+  <li><b>Remove parts that never finished:</b> drops them, instead of closing them with a placeholder.</li>
+  <li><b>Remove records with unknown types:</b> drops them, instead of keeping them as they are.</li>
+  <li><b>Add summary records the file does not have:</b> HBR, SBR and TSR, counted from the parts and results.</li>
+  <li><b>Add an audit record (ATR):</b> notes in the file that it was changed.</li>
+</ul>
+<p>After a change to the options, repair again to use them.</p>
+</section>
+
+<section id="records">
+<h2>Records and editing</h2>
+<p>Records shows the repaired file record by record. Values that the repair wrote are highlighted. The <b>Original</b>
+tab shows the file as you gave it.</p>
+<h3>Searching</h3>
+<p>Choose a record type, or type text to find it in field names and values. Flag bytes are found by their meaning, so
+<code>timeout</code> finds those with that bit set. <code>FIELD=value</code> looks in that field only, for example
+<code>HARD_BIN=40000</code>. <b>Show in context</b> opens the full list at a match. A search stops at 10,000 matches.</p>
+<h3>Editing</h3>
+<ul>
+  <li>Tick <b>Edit</b>, click the pencil beside a value, type the new value and press Enter. The value is checked against
+  the specification, and the file is checked again.</li>
+  <li><b>Set to missing</b> writes the specification's missing value, for fields that may be missing.</li>
+  <li>Lists are typed with commas, such as <code>1, 2, 3</code>.</li>
+  <li><b>Delete record</b> removes a record; the file is then checked again.</li>
+  <li>Edited values stay highlighted, and the report lists each one. <b>Revert all edits</b> goes back to the repaired
+  file.</li>
+</ul>
+<p>Files over 200 MB can be viewed but not edited. Edits are kept only while the files are open, so download the result.</p>
+</section>
+
+<section id="export">
+<h2>Export</h2>
+<p>Export makes CSV tables for a spreadsheet, a database or a script, from the repaired file.</p>
+<table>
+  <thead><tr><th>Table</th><th>One row for each</th></tr></thead>
+  <tbody>
+    <tr><td>parts</td><td>part: wafer, head, site, position, bins, pass or fail, test time</td></tr>
+    <tr><td>results</td><td>test result: test number and name, value, units, limits, pass or fail</td></tr>
+    <tr><td>bins</td><td>hard or soft bin: name, the count the file states and the count measured</td></tr>
+    <tr><td>wafers</td><td>wafer: times, parts and good parts</td></tr>
+    <tr><td>lots</td><td>lot: part type, job, tester, operator, times</td></tr>
+  </tbody>
+</table>
+<p>A row that holds a value the repair wrote has <code>written_by_tool</code> set to <code>true</code>. A missing value
+is an empty cell. Times are the tester's local time.</p>
+</section>
+
+<section id="split">
+<h2>Split</h2>
+<p>Split makes one complete, valid file for each wafer, or for each test head. Part and bin counts are counted again
+for each file. A wafer's test statistics cannot be worked out from the lot's totals, so test summary records keep their
+names but hold no statistics.</p>
+</section>
+
+<section id="merge">
+<h2>Merge</h2>
+<p><b>Merge…</b>, above the file list, joins the files of one lot into one. The files must agree on lot, part type, job,
+wafer configuration and pin maps, and no wafer may be in two of them. Differences that stop a merge are listed, and
+nothing is written. Wafers are kept in the order you choose.</p>
+</section>
+
+<section id="desktop">
+<h2>Desktop app</h2>
+<p>The desktop app has the same screens. It is faster, needs less memory, opens files over 3 GB and works without a
+network.</p>
+<ul>
+  <li>A folder dropped on the window adds its STDF, ATDF and zip files (up to 500, from folders up to three deep).</li>
+  <li>Ctrl (Cmd on macOS) with + and − zooms.</li>
+  <li>The window opens at the size you left it.</li>
+</ul>
+</section>
+
+<section id="limits">
+<h2>Limits and privacy</h2>
+<p><b>Your files stay on your computer.</b> Nothing is uploaded, in the browser or in the desktop app.</p>
+<ul>
+  <li>A browser tab can use at most 4 GB of memory, so the web page does not open files over 3 GB.</li>
+  <li>Editing: files up to 200 MB.</li>
+  <li>CSV export, and files held for merging or splitting: up to 1 GB.</li>
+</ul>
+<p>For larger files use the <code>stdf-tools</code> command-line program.</p>
+</section>
+
+<section id="trouble">
+<h2>If something goes wrong</h2>
+<p>Problems found in a file are listed in its report. If stdf-tools itself fails, choose <b>Help</b>, then <b>Copy
+diagnostic information</b>. It shows what it will copy: the version, your system, and the recent operations with their
+times and errors. File names are left out. Add it to your problem report at
+<a href="https://github.com/wafertools/stdf-tools/issues">github.com/wafertools/stdf-tools/issues</a>.</p>
+</section>
+
+</main>
+</body>
+</html>

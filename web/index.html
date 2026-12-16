@@ -29,6 +29,7 @@
   <span class="grow"></span>
   <span class="private">Your files stay on this computer.</span>
   <label>Colour theme <select id="theme"></select></label>
+  <span class="menu-anchor"><button id="help" type="button">Help</button></span>
 </header>
 
 <main id="start">
@@ -68,7 +69,7 @@
 </main>
 
 <div id="live" class="sr" role="status" aria-live="polite"></div>
-<div id="busy" hidden role="status"><span id="busy-text">Working&hellip;</span></div>
+<div id="busy" hidden role="status"><span><span id="busy-text">Working&hellip;</span><span id="busy-time" aria-hidden="true"></span></span></div>
 <script type="module" src="app.js"></script>
 </body>
 </html>

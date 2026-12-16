@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What the page may ask of the desktop app: its dialogs, and closing its own window.",
+  "description": "What the page may ask of the desktop app: its dialogs, opening web links in the browser, zooming its view, and closing its own window.",
   "windows": ["main"],
-  "permissions": ["core:default", "core:window:allow-destroy", "dialog:default"]
+  "permissions": ["core:default", "core:window:allow-destroy", "core:webview:allow-set-webview-zoom", "dialog:default", "opener:default"]
 }

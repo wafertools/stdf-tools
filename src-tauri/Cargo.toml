@@ -13,6 +13,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
@@ -23,3 +24,6 @@ stdf-tools = { path = "..", default-features = false }
 lto = true
 codegen-units = 1
 strip = true
+
+[target."cfg(target_os = \"linux\")".dependencies]
+gtk = "0.19"

@@ -60,7 +60,7 @@ pre { background: var(--bg-in); border: 1px solid var(--line); border-radius: 6p
 .dim { color: var(--text3); font-style: italic; }
 #busy { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; z-index: 9; }
 #busy[hidden] { display: none; }
-#busy span { background: var(--bg-bar); padding: 12px 24px; border-radius: 6px; border: 1px solid var(--line); }
+#busy > span { background: var(--bg-bar); padding: 12px 24px; border-radius: 6px; border: 1px solid var(--line); }
 @media (max-width: 800px) { #results { grid-template-columns: 1fr; } .private { display: none; } }
 #detail { min-width: 0; }
 
@@ -171,3 +171,30 @@ table.issues td:first-child { text-transform: capitalize; }
 ul.usual { margin: 0; padding-left: 20px; }
 ul.usual .can { color: var(--text3); }
 .notice.added { background: var(--bg-in); border-color: var(--line); border-left: 4px solid var(--ok); }
+
+.menu-anchor { position: relative; }
+.menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; display: flex; flex-direction: column; min-width: 250px; padding: 4px; background: var(--bg-bar); border: 1px solid var(--line); border-radius: 6px; }
+.menu button { border: 0; background: none; text-align: left; white-space: nowrap; }
+.menu button:hover, .menu button:focus-visible { background: var(--bg-hover); }
+.tabrow { display: flex; align-items: flex-end; gap: 8px; margin-top: 16px; }
+.tabrow [role=tablist] { flex: 1; min-width: 0; margin-top: 0; overflow-x: auto; }
+button.help-here { min-width: 28px; min-height: 28px; padding: 0; border-radius: 999px; margin-bottom: 3px; color: var(--accent); }
+dialog { width: min(460px, 94vw); max-height: 86vh; padding: 0; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+dialog.wide { width: min(760px, 94vw); }
+dialog[open] { display: flex; flex-direction: column; }
+dialog::backdrop { background: rgba(0,0,0,.55); }
+.dlg-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line-soft); }
+.dlg-head h2 { margin: 0; font-size: 18px; }
+.dlg-body { overflow: auto; padding: 8px 16px 16px; }
+.dlg-body textarea { width: 100%; font: 12.5px ui-monospace, 'Cascadia Code', monospace; color: var(--text); background: var(--bg-in); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+.dlg-body dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; }
+.dlg-body dt { color: var(--text3); }
+.dlg-body dd { margin: 0; }
+.links { display: flex; flex-wrap: wrap; gap: 16px; }
+a { color: var(--accent); }
+.guide nav ul { columns: 2; padding-left: 18px; }
+.guide section { margin-top: 24px; }
+.guide h2 { font-size: 18px; }
+.guide h3 { font-size: 15px; margin-bottom: 4px; }
+.guide code { font-family: ui-monospace, 'Cascadia Code', monospace; font-size: 12.5px; }
+.guide th { position: static; }

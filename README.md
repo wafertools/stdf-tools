@@ -215,41 +215,20 @@ cd web && python3 -m http.server 8000
 Then open `http://localhost:8000`. A browser tab can use at most 4 GB of memory, so files over 3 GB are refused and
 the page asks for confirmation above 1 GB. The icons are the wafertools icons.
 
-### Searching records
+The [user guide](https://wafertools.github.io/stdf-tools/help.html) explains the page: inspecting, repairing, searching
+and editing records, exporting, splitting and merging. The same guide is under **Help** in the page and the desktop app.
+**Help** also copies diagnostic information (the version, the system and the recent operations, without file names) for a
+problem report.
 
-The bar above the records has a record-type menu (with the number of records of each type) and a text box. The text
-finds records whose field names or values contain it, ignoring case. Dates are matched as shown, and flag bytes by their
-meaning, so `timeout` finds the flag bytes that have that bit set. `FIELD=value` matches that field only, for example
-`HARD_BIN=40000`. Only the matching records are listed, with the matched text highlighted, and **Show in context** on
-each opens the full list at that record. A search stops at 10,000 matches and says so.
-
-### Editing records
-
-Tick **Edit** on the Records tab to change values in the repaired file.
-
-- Click the pencil beside a value and type a new one. **Save** (or Enter) makes the change at once: the value is checked,
-  the file is checked again, and the record updates. A value that does not fit the field is refused with the reason and
-  the spec section; the checks are the ones the repair itself uses, so the editor adds no rules of its own.
-- A field that may be missing has **Set to missing**, which writes the spec's own missing value. Required fields cannot be
-  made missing.
-- A list is typed with commas, such as `1, 2, 3`. Its count follows the list. Lists that share one count (for example
-  RTN_INDX and RTN_STAT) must keep the same length.
-- **Delete record** removes a record. The file is then checked again, so a deleted PIR or WIR is added back with the
-  usual placeholder values, and the counts in the WRR and PCR are corrected or reported.
-- Edited values are highlighted blue and stay marked through later edits, as do the values the tool wrote. The report lists
-  each edit with its old and new value. **Revert all edits**
-  returns to the repaired file.
-- Date and time fields (`SETUP_T`, `START_T`, `FINISH_T`, `MOD_TIM`) show as a date and time next to the stored seconds, and accept either. STDF stores the tester's local time, so no time zone is applied.
-- Flag fields (`TEST_FLG`, `PARM_FLG`, `OPT_FLAG`, `PART_FLG`) list the meaning of each set bit next to the byte. The editor has a tick box for each bit, named as in the specification. A reserved bit must keep the value the spec gives it, and other values are refused.
-- Editing works on files up to 200 MB. Larger files can be viewed but not edited. Edits are kept only while the page is open.
-
-The file is changed byte by byte: records that are not edited are copied as they are.
+The file is edited byte by byte: records that are not edited are copied as they are.
 
 ## Desktop app
 
 `src-tauri/` puts the same page in its own window with [Tauri](https://tauri.app/), with the engine compiled for the
 machine rather than to WebAssembly. It is faster than the browser, needs less memory and has no 3 GB limit on opening a
-file. It works without a network, and saving a file asks where to put it.
+file. It works without a network, and saving a file asks where to put it. A folder dropped on the window adds the STDF,
+ATDF and zip files in it (up to 500, from folders up to three deep). Ctrl (Cmd on macOS) with + and − zooms, and the
+window opens at the size you left it.
 
 ```
 npm ci
@@ -258,8 +237,21 @@ npm run build    # installers for this system, in src-tauri/target/release/bundl
 ```
 
 Building needs Rust, Node and the [Tauri system libraries](https://tauri.app/start/prerequisites/). The "Desktop
-app" workflow builds the installers for Linux, Windows and macOS when run by hand. They are not code signed, so Windows
-and macOS warn before opening them.
+app" workflow builds the installers for Linux, Windows and macOS when run by hand.
+
+### Installing past security warnings
+
+The installers are not code signed, so your system may say the publisher is unknown.
+
+- **Windows:** in the "Windows protected your PC" box, click **More info**, then **Run anyway**.
+- **macOS:** right-click (or Control-click) the app, choose **Open**, then **Open** again. You only need to do this once.
+  If macOS says the app is damaged and cannot be opened, clear the download flag:
+
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/stdf-tools.app
+  ```
+
+- **Linux:** the `.deb`, `.rpm` and `.AppImage` run as they are. Make an AppImage executable first with `chmod +x`.
 
 ## Examples
 
