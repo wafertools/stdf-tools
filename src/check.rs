@@ -214,6 +214,8 @@ pub struct Options {
     pub tool_name: String,
     /// Changes made before this run (edits), to be named in the audit record with the run's own.
     pub earlier: Vec<(Action, String, Option<String>)>,
+    /// Lot and wafer values to set in the repaired file. A value that cannot be set is fatal: no file is made.
+    pub edits: Option<crate::set::Sets>,
     /// Output format; `None` keeps the input's format.
     pub to: Option<crate::Format>,
     /// Leave clean, well-paired parts in the input instead of holding their records. On unless a test turns it off.
@@ -225,7 +227,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { synthesise: true, drop_unknown: false, drop_unclosed_parts: false, audit_time: None, tool_name: format!("stdf-tools {}", env!("CARGO_PKG_VERSION")), to: None, fold_runs: true, add_summaries: false, earlier: Vec::new() }
+        Options { synthesise: true, drop_unknown: false, drop_unclosed_parts: false, audit_time: None, tool_name: format!("stdf-tools {}", env!("CARGO_PKG_VERSION")), to: None, fold_runs: true, add_summaries: false, earlier: Vec::new(), edits: None }
     }
 }
 
@@ -599,10 +601,7 @@ fn pair_wafers(recs: &mut Vec<Rec>, opts: &Options, rep: &mut Report) {
             let h = r.u("HEAD_NUM").unwrap_or(0);
             match open.remove(&h) {
                 None => {
-                    let mut w = new_rec("WIR");
-                    w.set("HEAD_NUM", Val::U(h));
-                    w.set("SITE_GRP", Val::U(r.u("SITE_GRP").unwrap_or(255)));
-                    w.set("START_T", Val::U(0));
+                    let w = new_wir(h, r.u("SITE_GRP").unwrap_or(255));
                     rep.add(Severity::Error, None, "WIR", None, "STDF V4 p.35", format!("WRR for head {h} has no WIR"), Action::Synthesised, Some("WIR added in front of the wafer's parts, START_T 0 (missing)".into()));
                     rep.records_synthesised += 1;
                     // The WIR opens the wafer, in front of its parts (V4 p.35): it goes before the run of part
@@ -645,7 +644,17 @@ fn is_part_level(r: &Rec, head: u64) -> bool {
     }
 }
 
-fn closing_wrr(head: u64, grp: u64, parts: u64, rep: &mut Report, why: &str) -> Rec {
+/// A WIR for a wafer that has none: START_T 0 (missing).
+pub(crate) fn new_wir(head: u64, grp: u64) -> Rec {
+    let mut w = new_rec("WIR");
+    w.set("HEAD_NUM", Val::U(head));
+    w.set("SITE_GRP", Val::U(grp));
+    w.set("START_T", Val::U(0));
+    w
+}
+
+/// A WRR for a wafer that has none: the parts counted, FINISH_T and the other counts missing.
+pub(crate) fn new_wrr(head: u64, grp: u64, parts: u64) -> Rec {
     let mut w = new_rec("WRR");
     w.set("HEAD_NUM", Val::U(head));
     w.set("SITE_GRP", Val::U(grp));
@@ -654,6 +663,11 @@ fn closing_wrr(head: u64, grp: u64, parts: u64, rep: &mut Report, why: &str) -> 
     for f in ["RTST_CNT", "ABRT_CNT", "GOOD_CNT", "FUNC_CNT"] {
         w.set(f, Val::U(0xFFFF_FFFF));
     }
+    w
+}
+
+fn closing_wrr(head: u64, grp: u64, parts: u64, rep: &mut Report, why: &str) -> Rec {
+    let w = new_wrr(head, grp, parts);
     rep.add(
         Severity::Error,
         None,
@@ -683,6 +697,12 @@ pub fn repair(recs: Vec<Rec>, data: &[u8], order: Order, opts: &Options, rep: &m
     if opts.add_summaries {
         crate::usual::add_missing(&mut recs, data, order, rep);
     }
+    // Values the caller asked to set go in before the audit record, so that it names them.
+    if let Some(sets) = &opts.edits {
+        if let Err(e) = crate::set::apply(&mut recs, sets, order, opts.to.unwrap_or(crate::Format::Stdf), opts.synthesise, rep) {
+            rep.fatal = Some(e);
+        }
+    }
     // Audit trail: the spec's own record for "any operation that alters the contents of the file" (V4 p.17).
     let mut changes = opts.earlier.clone();
     changes.extend(rep.issues[first_issue..].iter().filter(|i| i.action.changes_file()).map(|i| (i.action, i.rec.clone(), i.field.clone())));
@@ -703,7 +723,7 @@ pub fn repair(recs: Vec<Rec>, data: &[u8], order: Order, opts: &Options, rep: &m
 
 /// The command line of the audit record: what was done, to which records and fields, within the 255 bytes a C*n holds.
 /// Values are not given.
-fn audit_line(tool: &str, changes: &[(Action, String, Option<String>)]) -> String {
+pub(crate) fn audit_line(tool: &str, changes: &[(Action, String, Option<String>)]) -> String {
     const VERBS: [(&str, &[Action]); 8] = [
         ("added", &[Action::Synthesised]),
         ("removed", &[Action::Dropped]),

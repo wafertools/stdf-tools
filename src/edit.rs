@@ -462,7 +462,7 @@ pub fn validate(piece: &[u8], format: Format, order: Order, index: usize, field:
 }
 
 /// `change_field` for a record of a file in `format`. ATDF separates fields with `|`, so its text cannot hold one.
-fn change_in(rec: &mut Rec, field: &str, change: &Change, format: Format) -> Result<(String, String), String> {
+pub(crate) fn change_in(rec: &mut Rec, field: &str, change: &Change, format: Format) -> Result<(String, String), String> {
     let (out, pipe) = match change {
         // A GDR, whose ATDF text does hold separators, cannot be edited.
         Change::Atdf(text) => (crate::atdf_view::change(rec, field, text)?, text.contains('|')),

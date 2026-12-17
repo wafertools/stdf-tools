@@ -964,6 +964,9 @@ function repairResult(entry) {
 const DONE = { synthesised: 'added', defaulted: 'set to a default', dropped: 'removed', truncated: 'shortened', placeholder: 'placeholder written',
   derived: 'worked out', 'left as it is': 'not repaired', 'edited by you': 'edited', 'deleted by you': 'deleted' };
 
+// Rows of one problem type drawn when its group is opened, and in the list as a whole.
+const GROUP_ROWS = 200, ALL_ROWS = 1000;
+
 function issuesView(res, goto) {
   const issues = res.report.issues;
   const anyEdit = issues.some((i) => i.edit);
@@ -973,18 +976,55 @@ function issuesView(res, goto) {
   const q = el('input', { type: 'search', class: 'find', placeholder: 'Search issues', 'aria-label': 'Search issues' });
   const count = el('span', { class: 'dim' });
   const tb = el('tbody');
+  const open = new Set();
+  const name = (i) => i.record + (i.field ? ' · ' + i.field : '');
+  const text = (i) => i.problem + (i.detail ? ` (${i.detail})` : '');
+  const row = (i, attrs = {}) => {
+    const where = [i.spec, i.at == null ? '' : `position ${i.at}${anyEdit && !i.edit ? ' (original)' : ''}`].filter(Boolean).join(' · ');
+    return el('tr', attrs, el('td', { class: `sev-${i.severity}` }, i.severity),
+      el('td', {}, i.piece == null ? name(i) : el('button', { type: 'button', class: 'link', title: 'Show this record', onclick: () => goto(i.piece, i.index, i.field) }, `${name(i)} #${i.index + 1}`)),
+      el('td', {}, text(i), el('small', { class: 'dim where' }, where)), el('td', {}, DONE[i.action] || i.action));
+  };
+  const note = (words) => el('tr', {}, el('td', { colspan: '4', class: 'dim' }, words));
+  // Problems of one type are one row that opens to list them.
+  const group = (type, list) => {
+    const i = list[0];
+    const shown = open.has(type);
+    const same = list.every((x) => text(x) === text(i));
+    const toggle = () => {
+      if (!open.delete(type)) open.add(type);
+      draw();
+      tb.querySelector(`button[data-type="${type}"]`)?.focus();
+    };
+    return el('tr', { class: 'group' }, el('td', { class: `sev-${i.severity}` }, i.severity),
+      el('td', {}, el('button', { type: 'button', class: 'link', 'data-type': String(type), 'aria-expanded': String(shown), onclick: toggle }, `${shown ? '▾' : '▸'} ${name(i)} × ${num(list.length)}`)),
+      el('td', {}, same ? text(i) : `${i.problem} (and similar)`, el('small', { class: 'dim where' }, i.spec)), el('td', {}, DONE[i.action] || i.action));
+  };
   const draw = () => {
     tb.textContent = '';
     const t = q.value.toLowerCase();
     const rows = issues.filter((i) => (sev.value === 'all' || i.severity === sev.value) && (!t || JSON.stringify(i).toLowerCase().includes(t)));
-    count.textContent = `${rows.length} of ${issues.length}`;
-    for (const i of rows.slice(0, 1000)) {
-      const where = [i.spec, i.at == null ? '' : `position ${i.at}${anyEdit && !i.edit ? ' (original)' : ''}`].filter(Boolean).join(' · ');
-      tb.append(el('tr', {}, el('td', { class: `sev-${i.severity}` }, i.severity),
-        el('td', {}, i.piece == null ? i.record + (i.field ? ' · ' + i.field : '') : el('button', { type: 'button', class: 'link', title: 'Show this record', onclick: () => goto(i.piece, i.index, i.field) }, `${i.record}${i.field ? ' · ' + i.field : ''} #${i.index + 1}`)),
-        el('td', {}, i.problem + (i.detail ? ` (${i.detail})` : ''), el('small', { class: 'dim where' }, where)), el('td', {}, DONE[i.action] || i.action)));
+    const types = new Map();
+    for (const i of rows) {
+      if (!types.has(i.type)) types.set(i.type, []);
+      types.get(i.type).push(i);
     }
-    if (rows.length > 1000) tb.append(el('tr', {}, el('td', { colspan: '4', class: 'dim' }, `Showing the first 1000. Narrow the search, or download the report for all ${rows.length}.`)));
+    count.textContent = `${rows.length} of ${issues.length}` + (types.size < rows.length ? ` · ${plural(types.size, 'type')}` : '');
+    let drawn = 0;
+    for (const [type, list] of types) {
+      if (drawn++ >= ALL_ROWS) {
+        tb.append(note(`Showing the first ${num(ALL_ROWS)} types. Narrow the search to see the rest.`));
+        break;
+      }
+      if (list.length === 1) {
+        tb.append(row(list[0]));
+        continue;
+      }
+      tb.append(group(type, list));
+      if (!open.has(type)) continue;
+      for (const i of list.slice(0, GROUP_ROWS)) tb.append(row(i, { class: 'member' }));
+      if (list.length > GROUP_ROWS) tb.append(note(`Showing the first ${GROUP_ROWS} of ${num(list.length)}. Search, or save the JSON report for all of them.`));
+    }
   };
   sev.addEventListener('change', draw);
   q.addEventListener('input', draw);

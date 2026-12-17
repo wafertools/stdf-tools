@@ -621,6 +621,35 @@ pub fn record_at(data: &[u8], index: usize) -> Option<Rec> {
     None
 }
 
+/// Every record of an ATDF file, whether it read without a problem and the bytes it covers, in the order `record_at`
+/// counts them. An error
+/// means the file cannot be edited as it stands.
+pub(crate) fn records(data: &[u8]) -> Result<Vec<(Rec, bool, std::ops::Range<usize>)>, String> {
+    let sep = separator(data);
+    if sep != '|' {
+        return Err(format!("the file uses {sep:?} as field separator"));
+    }
+    let mut scaled = true;
+    let mut out = Vec::new();
+    for it in Logical::new(data, 0, 0) {
+        let mut rep = Report::new("", "");
+        let Some(mut rec) = read_record(&it.text, it.line, sep, &mut scaled, &mut rep) else { return Err(format!("line {} is not a record", it.line)) };
+        crate::record::complete(&mut rec, &mut rep);
+        out.push((rec, rep.issues.iter().all(|i| i.severity == Severity::Info), it.start..it.end));
+    }
+    Ok(out)
+}
+
+/// One record as a line of an ATDF file, with its line end.
+pub(crate) fn line_of(rec: &Rec) -> Vec<u8> {
+    let mut text = String::new();
+    write_one(rec, &mut text, &mut Report::new("", ""));
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.chars().map(|c| c as u32 as u8).collect()
+}
+
 /// Copy an ATDF file, applying the edits of `sess` record by record. Records without edits are copied as they are.
 pub(crate) fn patch(data: &[u8], sess: &mut crate::edit::Session, out: &mut Vec<u8>) {
     use crate::edit::Step;
@@ -654,11 +683,13 @@ pub(crate) fn patch(data: &[u8], sess: &mut crate::edit::Session, out: &mut Vec<
                 line += newlines(chunk);
             }
             Step::Replace(rec) => {
-                let mut text = String::new();
-                write_one(&rec, &mut text, &mut scratch);
-                out.extend_from_slice(&text.chars().map(|c| c as u32 as u8).collect::<Vec<u8>>());
-                out.push(b'\n');
-                line += 1;
+                let mut bytes = line_of(&rec);
+                // The record keeps the line end it had.
+                if data[it.start..it.end].ends_with(b"\r\n") {
+                    bytes.insert(bytes.len() - 1, b'\r');
+                }
+                out.extend_from_slice(&bytes);
+                line += newlines(&bytes);
             }
             Step::Drop => {}
         }

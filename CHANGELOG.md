@@ -3,10 +3,20 @@
 All notable changes to stdf-tools: the command line program, the web page and the desktop app. The page and the desktop
 app run the same engine, so a change to repair, conversion, editing or export applies to both.
 
-## Unreleased
+## 0.3.0 (2026-12-17)
+
+### Added
+
+- **Set lot and wafer values** (command line): `--set mir.lot_id=ABC132` changes a field of MIR, MRR, WIR, WRR, WCR or
+  SDR while a file is repaired or converted. `--wafer ID` picks the wafer in a file with several, and `--no-repair`
+  changes only the named values, copying every other record as it is. A file with no wafer records gets a WIR and a WRR
+  when a wafer value is set.
 
 ### Changed
 
+- **Problems are grouped by type.** On the Problems tab, one problem found in many records is a single row with a count,
+  which opens to list them. The text report lists the first three of a problem found more than five times and counts the
+  rest; the JSON report lists every one, each with its problem `type` number.
 - **A clearer icon**: a flat drawing at every size, without grid lines or die outlines, with the die grid centred on the
   wafer.
 

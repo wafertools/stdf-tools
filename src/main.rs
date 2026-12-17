@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use stdf_tools::check::Options;
 use stdf_tools::archive::{plain_name, sources, Source};
+use stdf_tools::report::{Action, Report};
+use stdf_tools::set::{edit_only, Sets};
 use stdf_tools::{decompress, repair_bytes, Format};
 
 const USAGE: &str = "\
@@ -25,6 +27,11 @@ usage: stdf-tools [repair] INPUT... [-o OUTPUT|DIR] [options]
       --drop-unclosed-parts  drop a part that has no PRR instead of closing it with a placeholder PRR
       --drop-unknown    drop records of a type the spec does not define
       --add-summaries   add HBR, SBR and TSR records, counted from the parts and results, when the file has none
+      --set REC.FIELD=VALUE
+                        set a value in MIR, MRR, WIR, WRR, WCR or SDR, such as --set mir.lot_id=ABC123; repeat for
+                        more. Names may be in either case. Needs -o (or --dry-run)
+      --wafer ID        the wafer that --set wir.* and wrr.* apply to, when a file has more than one
+      --no-repair       with --set: change only those values, and copy every other record as it is
   -j, --jobs N          files repaired at once (default: all cores)
   -q, --quiet           print only the summary line per file
   -h, --help
@@ -45,6 +52,8 @@ struct Args {
     drop_unclosed: bool,
     add_summaries: bool,
     no_fold: bool,
+    sets: Sets,
+    no_repair: bool,
     jobs: usize,
     quiet: bool,
 }
@@ -64,6 +73,8 @@ fn parse_args(argv: Vec<String>) -> Result<Args, String> {
         drop_unclosed: false,
         add_summaries: false,
         no_fold: false,
+        sets: Sets::default(),
+        no_repair: false,
         jobs: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
         quiet: false,
     };
@@ -97,6 +108,9 @@ fn parse_args(argv: Vec<String>) -> Result<Args, String> {
             "--drop-unknown" => a.drop_unknown = true,
             "--drop-unclosed-parts" => a.drop_unclosed = true,
             "--no-fold" => a.no_fold = true,
+            "--set" => a.sets.push(&val("--set")?)?,
+            "--wafer" => a.sets.wafer = Some(val("--wafer")?),
+            "--no-repair" => a.no_repair = true,
             "-j" | "--jobs" => a.jobs = val("--jobs")?.parse::<usize>().map_err(|e| e.to_string())?.max(1),
             "-q" | "--quiet" => a.quiet = true,
             f if f.starts_with('-') && f.len() > 1 => return Err(format!("unknown option {f}")),
@@ -108,6 +122,20 @@ fn parse_args(argv: Vec<String>) -> Result<Args, String> {
     }
     if a.inputs.len() > 1 && !a.dry_run && a.output.is_none() {
         return Err("several inputs need -o DIR (or --dry-run)".into());
+    }
+    if a.sets.list.is_empty() {
+        if a.no_repair || a.sets.wafer.is_some() {
+            return Err(format!("{} needs --set", if a.no_repair { "--no-repair" } else { "--wafer" }));
+        }
+    } else if a.output.is_none() && !a.dry_run {
+        return Err("--set needs -o (or --dry-run)".into());
+    }
+    if a.sets.wafer.is_some() && !a.sets.sets_wafer_values() {
+        return Err("--wafer applies to --set wir.* and wrr.* values, and none is given".into());
+    }
+    let repairs = !a.synthesise || a.drop_unknown || a.drop_unclosed || a.add_summaries || a.no_fold;
+    if a.no_repair && (repairs || a.to.is_some()) {
+        return Err("--no-repair only sets values: leave out --to and the repair options".into());
     }
     Ok(a)
 }
@@ -201,11 +229,20 @@ fn run_one(a: &Args, many: bool, input: &Source, name: &str) -> (i32, String, St
         fold_runs: !a.no_fold,
         to: a.to,
         audit_time: if a.atr { Some(now()) } else { None },
+        edits: (!a.sets.list.is_empty()).then(|| a.sets.clone()),
         ..Options::default()
     };
+    if a.no_repair {
+        return set_one(a, many, input, name, &data);
+    }
     let out = repair_bytes(&input.label, &data, a.format, &opts);
     let code = out.report.exit_code();
     let text = out.report.to_text();
+    if let Some(e) = &out.report.fatal {
+        if !a.sets.list.is_empty() {
+            return (2, format!("{}: no file written: {e}", input.label), text);
+        }
+    }
     if !a.dry_run {
         if let Some(p) = out_path(a, many, name) {
             let n = out.pieces.len();
@@ -218,12 +255,8 @@ fn run_one(a: &Args, many: bool, input: &Source, name: &str) -> (i32, String, St
             }
         }
     }
-    for (p, body) in [(report_path(&a.report, many, name, "report.txt"), text.clone()), (report_path(&a.json, many, name, "report.json"), out.report.to_json())] {
-        if let Some(p) = p {
-            if let Err(e) = std::fs::write(&p, body) {
-                return (2, format!("{}: cannot write {}: {e}", input.label, p.display()), text);
-            }
-        }
+    if let Err(e) = write_reports(a, many, name, &out.report) {
+        return (2, format!("{}: {e}", input.label), text);
     }
     let r = &out.report;
     let left = r.not_repaired();
@@ -245,6 +278,34 @@ fn run_one(a: &Args, many: bool, input: &Source, name: &str) -> (i32, String, St
     ) + &if left > 0 { format!("; {left} could not be repaired") } else { String::new() }
         + &if out.pieces.len() > 1 { format!("; split into {} files", out.pieces.len()) } else { String::new() };
     (code, line, text)
+}
+
+fn write_reports(a: &Args, many: bool, name: &str, report: &Report) -> Result<(), String> {
+    for (p, body) in [(report_path(&a.report, many, name, "report.txt"), report.to_text()), (report_path(&a.json, many, name, "report.json"), report.to_json())] {
+        if let Some(p) = p {
+            std::fs::write(&p, body).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// One file with `--no-repair`: the values are set and nothing else is changed.
+fn set_one(a: &Args, many: bool, input: &Source, name: &str, data: &[u8]) -> (i32, String, String) {
+    let (out, report) = edit_only(&input.label, data, a.format, &a.sets, a.atr.then(now));
+    let text = report.to_text();
+    if let Err(e) = write_reports(a, many, name, &report) {
+        return (2, format!("{}: {e}", input.label), text);
+    }
+    let Some(bytes) = out else {
+        return (2, format!("{}: no file written: {}", input.label, report.fatal.unwrap_or_default()), text);
+    };
+    if let (false, Some(p)) = (a.dry_run, out_path(a, many, name)) {
+        if let Err(e) = std::fs::write(&p, bytes) {
+            return (2, format!("{}: cannot write {}: {e}", input.label, p.display()), text);
+        }
+    }
+    let n = report.issues.iter().filter(|i| i.action == Action::Edited).count();
+    (0, format!("{}: not repaired; {n} value(s) changed", input.label), text)
 }
 
 const INSPECT_USAGE: &str = "\
@@ -772,6 +833,10 @@ fn real_main(argv: Vec<String>) -> ExitCode {
                 return ExitCode::from(2);
             }
         }
+    }
+    if many && a.sets.sets_wafer_id() {
+        eprintln!("stdf-tools: a wafer ID cannot be set in several files at once");
+        return ExitCode::from(2);
     }
     // Two inputs with one name (from two folders, say) must not write over each other.
     let mut used = std::collections::HashSet::new();

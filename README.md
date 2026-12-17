@@ -5,6 +5,7 @@ Tools for STDF and ATDF test data files, as a command-line program, a web page a
 - **Inspect:** whether a file is valid, what is wrong with it, and what it holds: lot, wafers, bins and tests.
 - **Repair:** fix incomplete or invalid files, with a report of every problem and what was done.
 - **Convert:** STDF to ATDF and back.
+- **Set values:** lot and wafer fields such as the lot ID, by name (command line).
 - **Export:** parts, test results, bins, wafers and lots as CSV tables.
 - **Split and merge:** one complete file for each wafer or test head, or the files of one lot as one file.
 - **Records:** read, search and edit records one by one (web page and desktop app).
@@ -97,8 +98,10 @@ set (abnormal end of testing). Their bins are placeholders: do not read them as 
 
 ## Reports and exit codes
 
-The text report has a summary, a count per record type and a table with one line per defect: position, record, field,
-spec section, problem and the action taken. Severity is `error`, `warning` or `info`.
+The text report has a summary, a count per record type and a table of the defects: position, record, field, spec
+section, problem and the action taken. Severity is `error`, `warning` or `info`. Where one problem occurs more than five
+times in the same record type and field, the first three are listed and the rest are counted. The JSON report lists
+every one.
 
 | Exit code | Meaning                                   |
 | --------- | ----------------------------------------- |
@@ -125,6 +128,9 @@ With several inputs the exit code is the highest of them. `--dry-run` reports wi
     --drop-unknown    drop record types the spec does not define
     --drop-unclosed-parts  drop a part that has no PRR, instead of closing it with a placeholder PRR
     --add-summaries   add HBR, SBR and TSR records, counted from the parts and results, when the file has none
+    --set REC.FIELD=VALUE  set a lot or wafer value (see Setting lot and wafer values)
+    --wafer ID        the wafer that wir and wrr values are for
+    --no-repair       with --set, change only those values
 -j, --jobs N          files repaired at the same time
 -q, --quiet           one line per file
 ```
@@ -142,6 +148,94 @@ Input may be gzip or bzip2 compressed (recognised from content), or a zip archiv
 (`.stdf`, `.std`, `.atdf`, `.atd`, also ending in `.gz` or `.bz2`) is its own input to every command, as tsmap opens a zip as a batch.
 Folders in the archive are ignored and the output is named from the file name alone. Other files in the archive are left out, and
 the number is reported.
+
+## Setting lot and wafer values
+
+`--set RECORD.FIELD=VALUE` changes a value in the file while it is repaired or converted. Repeat it for more values. It
+works on STDF and ATDF files, and needs `-o` (or `--dry-run` to see the report without writing).
+
+### Examples
+
+Correct the lot ID and job name:
+
+```
+stdf-tools in.stdf --set mir.lot_id=ABC132 --set mir.job_nam=TP763 -o out.stdf
+```
+
+Change only those values, without repairing anything else:
+
+```
+stdf-tools in.stdf --no-repair --set mir.lot_id=ABC132 -o out.stdf
+```
+
+Give a single-wafer file its wafer ID, adding the wafer records if it has none:
+
+```
+stdf-tools in.stdf --set wir.wafer_id=ABC132-06 -o out.stdf
+```
+
+Rename one wafer of a file that holds several (`inspect` lists the IDs):
+
+```
+stdf-tools inspect lot.stdf
+stdf-tools lot.stdf --wafer W05 --set wir.wafer_id=ABC132-05 -o out.stdf
+```
+
+Set values that hold spaces, and a time:
+
+```
+stdf-tools in.atdf --set "mir.oper_nam=J Smith" --set "mir.start_t=2020-01-31 08:30:00" -o out.atdf
+```
+
+Set the lot ID in every file of a folder, writing the results to another folder:
+
+```
+stdf-tools lot/*.stdf --set mir.lot_id=ABC132 -o fixed/
+```
+
+Set the orientation in the wafer configuration (the file must already have a WCR):
+
+```
+stdf-tools in.stdf --set wcr.wf_flat=D --set wcr.pos_x=R --set wcr.pos_y=U -o out.stdf
+```
+
+### Records and common fields
+
+Any field of these records can be set, under its STDF name, in ATDF files too.
+
+| Record | Holds                        | Common fields                                                                      |
+| ------ | ---------------------------- | ---------------------------------------------------------------------------------- |
+| `mir`  | the lot and its test setup   | `lot_id`, `sblot_id`, `part_typ`, `job_nam`, `job_rev`, `node_nam`, `tstr_typ`, `oper_nam`, `test_cod`, `flow_id`, `setup_t`, `start_t` |
+| `mrr`  | the end of the lot           | `finish_t`, `disp_cod`, `usr_desc`                                                 |
+| `wir`  | the start of a wafer         | `wafer_id`, `start_t`                                                              |
+| `wrr`  | the end of a wafer           | `wafer_id`, `finish_t`, `part_cnt`, `good_cnt`, `fabwf_id`, `frame_id`, `mask_id`  |
+| `wcr`  | the wafer configuration      | `wafr_siz`, `die_ht`, `die_wid`, `wf_units`, `wf_flat`, `pos_x`, `pos_y`           |
+| `sdr`  | the test site's equipment    | `hand_id`, `card_id`, `load_id`, `dib_id`                                          |
+
+### Rules
+
+- Record and field names may be in either case. A value is stored as typed; quote one that holds spaces.
+- A value is checked against its field, as in the web page's record editor, but not against the rest of the file: a
+  `wrr.part_cnt` that disagrees with the parts is accepted, and `inspect` marks the difference.
+- If a value cannot be set, or the file has no such record, no file is written and the exit code is 2.
+- **Missing wafer records:** a file with none gets a WIR and a WRR around its parts when a `wir` or `wrr` value is set.
+  The WIR takes the MIR's start time, the WRR takes the MRR's finish time and the number of parts, and its other counts
+  are marked missing until set. The parts must be on one head, and `--no-synthesise` turns this off. No other record is
+  created for `--set`.
+- **Several wafers:** `--wafer ID` says which one the `wir` and `wrr` values are for. The ID must match exactly,
+  including case.
+- **Wafer ID:** it is held in both WIR and WRR, so setting it in one sets both. It cannot be set in several input files
+  at once.
+- A file with more than one of another record (two SDRs, say) cannot have that record's values set by name.
+- The report lists each value changed, and an audit trail record names the fields, unless `--no-atr` is given.
+
+### Without repairing
+
+With `--no-repair` only the named values change (and wafer records are added if needed, as above): every other record is
+copied byte for byte, and nothing else is checked. The exit code is 0, or 2 when nothing was written. It cannot be used
+with `--to` or the repair options, and a compressed input is written decompressed. The file must be in a state to be
+edited, or `stdf-tools` says to repair it: every STDF record readable by its length, every ATDF line a record with `|`
+as separator, and the changed records free of errors.
 
 ## Inspecting a file
 

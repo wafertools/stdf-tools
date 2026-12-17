@@ -97,6 +97,36 @@ pub struct Issue {
     pub link: Option<(usize, usize)>,
 }
 
+/// A problem text without its values, so that the same problem in many records reads as one.
+fn shape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            for q in chars.by_ref() {
+                if q == '"' {
+                    break;
+                }
+            }
+            out.push_str("\"\"");
+        } else if c.is_ascii_digit() {
+            // A number, with its decimals or, after 0x, its hexadecimal digits.
+            let hex = c == '0' && chars.peek() == Some(&'x');
+            while chars.peek().is_some_and(|n| n.is_ascii_digit() || *n == '.' || (hex && (n.is_ascii_hexdigit() || *n == 'x'))) {
+                chars.next();
+            }
+            out.push('#');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// In the text report a problem type with more than `LIST_ALL` entries shows its first `SHOWN` and counts the rest.
+const LIST_ALL: usize = 5;
+const SHOWN: usize = 3;
+
 #[derive(Default, Debug)]
 pub struct Report {
     pub file: String,
@@ -166,6 +196,28 @@ impl Report {
         }
     }
 
+    /// For each issue, the number of its problem type (in order of first appearance), and the size of each type. Issues
+    /// of one type have the same severity, record, field and action, and the same problem apart from the values in it.
+    pub fn types(&self) -> (Vec<usize>, Vec<usize>) {
+        let mut seen = std::collections::HashMap::new();
+        let mut sizes: Vec<usize> = Vec::new();
+        let of = self
+            .issues
+            .iter()
+            .map(|i| {
+                let key = (i.severity.label(), i.rec.as_str(), i.field.as_deref(), i.action.label(), shape(&i.problem));
+                let next = sizes.len();
+                let k = *seen.entry(key).or_insert(next);
+                if k == next {
+                    sizes.push(0);
+                }
+                sizes[k] += 1;
+                k
+            })
+            .collect();
+        (of, sizes)
+    }
+
     pub fn to_text(&self) -> String {
         let mut o = String::new();
         let _ = writeln!(o, "stdf-tools report: {} ({})", self.file, self.format);
@@ -209,7 +261,13 @@ impl Report {
             );
         }
         let _ = writeln!(o, "\n{:<9} {:<10} {:<6} {:<10} {:<22} problem -> action", "severity", "position", "record", "field", "spec");
-        for i in &self.issues {
+        let (of, sizes) = self.types();
+        let mut shown = vec![0; sizes.len()];
+        for (i, &k) in self.issues.iter().zip(&of) {
+            if sizes[k] > LIST_ALL && shown[k] == SHOWN {
+                continue;
+            }
+            shown[k] += 1;
             let at = i.at.map(|a| a.to_string()).unwrap_or_else(|| "-".into());
             let _ = write!(
                 o,
@@ -226,6 +284,9 @@ impl Report {
                 let _ = write!(o, " ({d})");
             }
             o.push('\n');
+            if sizes[k] > LIST_ALL && shown[k] == SHOWN {
+                let _ = writeln!(o, "{:<9} ... {} more like this; the JSON report lists every one", "", sizes[k] - SHOWN);
+            }
         }
         o
     }
@@ -254,13 +315,14 @@ impl Report {
             self.count(Severity::Info)
         );
         o.push_str("  \"issues\": [");
+        let (of, _) = self.types();
         for (n, i) in self.issues.iter().enumerate() {
             if n > 0 {
                 o.push(',');
             }
             let _ = write!(
                 o,
-                "\n    {{\"severity\": {}, \"at\": {}, \"record\": {}, \"field\": {}, \"spec\": {}, \"problem\": {}, \"action\": {}, \"detail\": {}{}}}",
+                "\n    {{\"severity\": {}, \"at\": {}, \"record\": {}, \"field\": {}, \"spec\": {}, \"problem\": {}, \"action\": {}, \"detail\": {}, \"type\": {}{}}}",
                 jstr(i.severity.label()),
                 i.at.map(|a| a.to_string()).unwrap_or_else(|| "null".into()),
                 jstr(&i.rec),
@@ -269,6 +331,7 @@ impl Report {
                 jstr(&i.problem),
                 jstr(i.action.label()),
                 i.detail.as_deref().map(jstr).unwrap_or_else(|| "null".into()),
+                of[n],
                 format!("{}{}", if i.edited { ", \"edit\": true" } else { "" }, i.link.map(|(p, n)| format!(", \"piece\": {p}, \"index\": {n}")).unwrap_or_default())
             );
         }

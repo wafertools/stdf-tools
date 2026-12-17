@@ -507,6 +507,33 @@ test('the desktop app has the same version as the program', () => {
   assert.equal(version('src-tauri/Cargo.toml'), version('Cargo.toml'));
 });
 
+test('a problem found in many records is one row that opens', async () => {
+  const { page, problems } = await fresh();
+  // Six parts whose PTR runs on past its last field: the same problem six times.
+  const rec = (typ, sub, body) => Buffer.from([body.length, 0, typ, sub, ...body]);
+  const valid = readFileSync(join(inputs, 'valid.stdf'));
+  const records = [];
+  for (let at = 0; at < valid.length; at += 4 + valid.readUInt16LE(at)) records.push(valid.subarray(at, at + 4 + valid.readUInt16LE(at)));
+  const long = records.map((r) => (r[2] === 15 && r[3] === 10 ? rec(15, 10, [...r.subarray(4, 12), 0, 0, 128, 63, 0, 0, 0]) : r));
+  const first = long.findIndex((r) => r[2] === 5 && r[3] === 10);
+  const last = long.findLastIndex((r) => r[2] === 5 && r[3] === 20);
+  const parts = long.slice(first, last + 1);
+  const data = Buffer.concat([...long.slice(0, first), ...parts, ...parts, ...parts, ...long.slice(last + 1)]);
+  await upload(page, 'many.stdf', data);
+  await page.locator('#detail h2').waitFor();
+  await page.getByRole('tab', { name: 'Problems' }).click();
+  const group = page.locator('table.issues button[aria-expanded]').filter({ hasText: 'PTR · OPT_FLAG' });
+  await group.waitFor();
+  assert.equal(await group.getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('table.issues tr.member').count(), 0);
+  await group.click();
+  assert.equal(await group.getAttribute('aria-expanded'), 'true');
+  assert.ok((await page.locator('table.issues tr.member').count()) > 5);
+  assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-expanded')), 'true', 'focus stays on the group');
+  await page.close();
+  assert.deepEqual(problems, []);
+});
+
 test('a changed option marks the result out of date', async () => {
   const { page, problems } = await fresh();
   await page.setInputFiles('#pick', join(inputs, 'drop_PCR.stdf'));
