@@ -3,6 +3,13 @@
 All notable changes to stdf-tools: the command line program, the web page and the desktop app. The page and the desktop
 app run the same engine, so a change to repair, conversion, editing or export applies to both.
 
+## Unreleased
+
+### Changed
+
+- **A clearer icon**: a flat drawing at every size, without grid lines or die outlines, with the die grid centred on the
+  wafer.
+
 ## 0.2.1 (2026-12-16)
 
 ### Added
