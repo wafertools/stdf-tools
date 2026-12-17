@@ -214,8 +214,6 @@ pub struct Options {
     pub tool_name: String,
     /// Changes made before this run (edits), to be named in the audit record with the run's own.
     pub earlier: Vec<(Action, String, Option<String>)>,
-    /// Lot and wafer values to set in the repaired file. A value that cannot be set is fatal: no file is made.
-    pub edits: Option<crate::set::Sets>,
     /// Output format; `None` keeps the input's format.
     pub to: Option<crate::Format>,
     /// Leave clean, well-paired parts in the input instead of holding their records. On unless a test turns it off.
@@ -227,7 +225,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { synthesise: true, drop_unknown: false, drop_unclosed_parts: false, audit_time: None, tool_name: format!("stdf-tools {}", env!("CARGO_PKG_VERSION")), to: None, fold_runs: true, add_summaries: false, earlier: Vec::new(), edits: None }
+        Options { synthesise: true, drop_unknown: false, drop_unclosed_parts: false, audit_time: None, tool_name: format!("stdf-tools {}", env!("CARGO_PKG_VERSION")), to: None, fold_runs: true, add_summaries: false, earlier: Vec::new() }
     }
 }
 
@@ -696,12 +694,6 @@ pub fn repair(recs: Vec<Rec>, data: &[u8], order: Order, opts: &Options, rep: &m
     let mut recs = repair_sequence(recs, order, opts, rep);
     if opts.add_summaries {
         crate::usual::add_missing(&mut recs, data, order, rep);
-    }
-    // Values the caller asked to set go in before the audit record, so that it names them.
-    if let Some(sets) = &opts.edits {
-        if let Err(e) = crate::set::apply(&mut recs, sets, order, opts.to.unwrap_or(crate::Format::Stdf), opts.synthesise, rep) {
-            rep.fatal = Some(e);
-        }
     }
     // Audit trail: the spec's own record for "any operation that alters the contents of the file" (V4 p.17).
     let mut changes = opts.earlier.clone();

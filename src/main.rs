@@ -3,19 +3,20 @@ use std::process::ExitCode;
 use stdf_tools::check::Options;
 use stdf_tools::archive::{plain_name, sources, Source};
 use stdf_tools::report::{Action, Report};
-use stdf_tools::set::{edit_only, Sets};
+use stdf_tools::set::{set_values, Sets};
 use stdf_tools::{decompress, repair_bytes, Format};
 
 const USAGE: &str = "\
 stdf-tools: repair incomplete or invalid STDF files and report what was wrong
 
 usage: stdf-tools [repair] INPUT... [-o OUTPUT|DIR] [options]
+       stdf-tools set RECORD.FIELD=VALUE... INPUT... -o OUTPUT|DIR   change lot and wafer values without repairing
        stdf-tools inspect INPUT... [--json] [--format FMT]   read-only summary; writes nothing
        stdf-tools export INPUT... -o DIR [--to csv] [--tables LIST]   tables of parts, results, bins, wafers, lots
        stdf-tools split INPUT... -o DIR [--by wafer|head]   one complete file for each wafer (or head)
        stdf-tools merge INPUT... -o FILE|DIR   several files of one lot as one complete file
 
-  -o, --output PATH     repaired file (one input) or directory (several inputs)
+  -o, --output PATH     repaired file (one input) or directory (several inputs); - writes to stdout
       --report FILE     write the text report here (one input) or into DIR (several); default: print to stderr
       --json FILE       also write the report as JSON
       --to FMT          convert to stdf | atdf (default: keep the input's format)
@@ -27,16 +28,37 @@ usage: stdf-tools [repair] INPUT... [-o OUTPUT|DIR] [options]
       --drop-unclosed-parts  drop a part that has no PRR instead of closing it with a placeholder PRR
       --drop-unknown    drop records of a type the spec does not define
       --add-summaries   add HBR, SBR and TSR records, counted from the parts and results, when the file has none
-      --set REC.FIELD=VALUE
-                        set a value in MIR, MRR, WIR, WRR, WCR or SDR, such as --set mir.lot_id=ABC123; repeat for
-                        more. Names may be in either case. Needs -o (or --dry-run)
-      --wafer ID        the wafer that --set wir.* and wrr.* apply to, when a file has more than one
-      --no-repair       with --set: change only those values, and copy every other record as it is
   -j, --jobs N          files repaired at once (default: all cores)
   -q, --quiet           print only the summary line per file
   -h, --help
 
+An INPUT of - is read from stdin. With -o - the report and summary go to stderr.
+
 exit status: 0 clean, 1 something was repaired or flagged, 2 a file could not be recovered";
+
+const SET_USAGE: &str = "\
+stdf-tools set: change lot and wafer values in STDF or ATDF files without repairing them
+
+usage: stdf-tools set RECORD.FIELD=VALUE... INPUT... -o OUTPUT|DIR [options]
+
+  RECORD.FIELD=VALUE    a value in MIR, MRR, WIR, WRR, WCR or SDR, such as mir.lot_id=ABC123
+  -o, --output PATH     new file (one input) or directory (several inputs); - writes to stdout
+      --wafer ID        the wafer that wir.* and wrr.* values are for, when a file has more than one
+      --dry-run         report only; write no file
+      --no-atr          do not add an Audit Trail Record
+      --report FILE     write the text report here (one input) or into DIR (several); default: print to stderr
+      --json FILE       also write the report as JSON
+      --format FMT      stdf | atdf | auto (default auto: decided from content)
+  -j, --jobs N          files changed at once (default: all cores)
+  -q, --quiet           print only the summary line per file
+  -h, --help
+
+Only the named values change; every other record is copied as it is. A file with no wafer records gets a WIR and a WRR
+when a wir.* or wrr.* value is set. A damaged file is refused: repair it first, for example
+  stdf-tools repair in.stdf -o - | stdf-tools set mir.lot_id=ABC123 - -o out.stdf
+An INPUT of - is read from stdin. With -o - the report and summary go to stderr.
+
+exit status: 0 done, 2 no file written";
 
 struct Args {
     inputs: Vec<PathBuf>,
@@ -52,13 +74,21 @@ struct Args {
     drop_unclosed: bool,
     add_summaries: bool,
     no_fold: bool,
-    sets: Sets,
-    no_repair: bool,
+    /// The values of the `set` command; `None` repairs.
+    sets: Option<Sets>,
     jobs: usize,
     quiet: bool,
 }
 
-fn parse_args(argv: Vec<String>) -> Result<Args, String> {
+/// Whether an argument of `set` is RECORD.FIELD=VALUE rather than a file.
+fn is_assignment(s: &str) -> bool {
+    let word = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let name = s.split_once('=').and_then(|(name, _)| name.split_once('.'));
+    name.is_some_and(|(r, f)| r.len() == 3 && word(r) && word(f)) && !Path::new(s).exists()
+}
+
+/// `set_only`: the arguments of the `set` command, which takes its values as arguments and never repairs.
+fn parse_args(argv: Vec<String>, set_only: bool) -> Result<Args, String> {
     let mut a = Args {
         inputs: vec![],
         output: None,
@@ -73,15 +103,21 @@ fn parse_args(argv: Vec<String>) -> Result<Args, String> {
         drop_unclosed: false,
         add_summaries: false,
         no_fold: false,
-        sets: Sets::default(),
-        no_repair: false,
+        sets: None,
         jobs: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
         quiet: false,
     };
+    let mut sets = Sets::default();
     let mut it = argv.into_iter();
     while let Some(s) = it.next() {
         let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
         match s.as_str() {
+            "--to" | "--add-summaries" | "--no-synthesise" | "--drop-unknown" | "--drop-unclosed-parts" | "--no-fold" if set_only => {
+                return Err(format!("{s} is not an option of set"));
+            }
+            v if set_only && is_assignment(v) => sets.push(v)?,
+            "--wafer" if set_only => sets.wafer = Some(val("--wafer")?),
+            "--set" | "--no-repair" | "--wafer" => return Err(format!("{s} is not an option here: use stdf-tools set RECORD.FIELD=VALUE")),
             "-h" | "--help" => return Err(String::new()),
             "-o" | "--output" => a.output = Some(val("--output")?.into()),
             "--report" => a.report = Some(val("--report")?.into()),
@@ -108,41 +144,58 @@ fn parse_args(argv: Vec<String>) -> Result<Args, String> {
             "--drop-unknown" => a.drop_unknown = true,
             "--drop-unclosed-parts" => a.drop_unclosed = true,
             "--no-fold" => a.no_fold = true,
-            "--set" => a.sets.push(&val("--set")?)?,
-            "--wafer" => a.sets.wafer = Some(val("--wafer")?),
-            "--no-repair" => a.no_repair = true,
             "-j" | "--jobs" => a.jobs = val("--jobs")?.parse::<usize>().map_err(|e| e.to_string())?.max(1),
             "-q" | "--quiet" => a.quiet = true,
             f if f.starts_with('-') && f.len() > 1 => return Err(format!("unknown option {f}")),
             _ => a.inputs.push(s.into()),
         }
     }
+    if set_only && sets.list.is_empty() {
+        return Err("no value to set: give RECORD.FIELD=VALUE".into());
+    }
     if a.inputs.is_empty() {
         return Err("no input file".into());
+    }
+    if a.inputs.iter().any(|p| p.as_os_str() == "-") && a.output.as_ref().is_some_and(|o| !is_stdout(o) && o.is_dir()) {
+        return Err("stdin has no file name: give -o a file, or -".into());
+    }
+    if a.inputs.len() > 1 && a.output.as_ref().is_some_and(|o| is_stdout(o)) {
+        return Err("-o - takes one input".into());
     }
     if a.inputs.len() > 1 && !a.dry_run && a.output.is_none() {
         return Err("several inputs need -o DIR (or --dry-run)".into());
     }
-    if a.sets.list.is_empty() {
-        if a.no_repair || a.sets.wafer.is_some() {
-            return Err(format!("{} needs --set", if a.no_repair { "--no-repair" } else { "--wafer" }));
+    if set_only {
+        if a.output.is_none() && !a.dry_run {
+            return Err("set needs -o (or --dry-run)".into());
         }
-    } else if a.output.is_none() && !a.dry_run {
-        return Err("--set needs -o (or --dry-run)".into());
-    }
-    if a.sets.wafer.is_some() && !a.sets.sets_wafer_values() {
-        return Err("--wafer applies to --set wir.* and wrr.* values, and none is given".into());
-    }
-    let repairs = !a.synthesise || a.drop_unknown || a.drop_unclosed || a.add_summaries || a.no_fold;
-    if a.no_repair && (repairs || a.to.is_some()) {
-        return Err("--no-repair only sets values: leave out --to and the repair options".into());
+        if sets.wafer.is_some() && !sets.sets_wafer_values() {
+            return Err("--wafer applies to wir.* and wrr.* values, and none is given".into());
+        }
+        a.sets = Some(sets);
     }
     Ok(a)
 }
 
+fn is_stdout(p: &Path) -> bool {
+    p.as_os_str() == "-"
+}
+
+/// Write an output file, or to stdout for "-".
+fn write_out(p: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let done = if is_stdout(p) {
+        let mut out = std::io::stdout().lock();
+        out.write_all(bytes).and_then(|_| out.flush())
+    } else {
+        std::fs::write(p, bytes)
+    };
+    done.map_err(|e| format!("cannot write {}: {e}", if is_stdout(p) { "stdout".into() } else { p.display().to_string() }))
+}
+
 fn out_path(a: &Args, many: bool, name: &str) -> Option<PathBuf> {
     let o = a.output.as_ref()?;
-    if many || o.is_dir() {
+    if many || (!is_stdout(o) && o.is_dir()) {
         Some(o.join(name))
     } else {
         Some(o.clone())
@@ -229,28 +282,25 @@ fn run_one(a: &Args, many: bool, input: &Source, name: &str) -> (i32, String, St
         fold_runs: !a.no_fold,
         to: a.to,
         audit_time: if a.atr { Some(now()) } else { None },
-        edits: (!a.sets.list.is_empty()).then(|| a.sets.clone()),
         ..Options::default()
     };
-    if a.no_repair {
-        return set_one(a, many, input, name, &data);
+    if let Some(sets) = &a.sets {
+        return set_one(a, sets, many, input, name, &data);
     }
     let out = repair_bytes(&input.label, &data, a.format, &opts);
     let code = out.report.exit_code();
     let text = out.report.to_text();
-    if let Some(e) = &out.report.fatal {
-        if !a.sets.list.is_empty() {
-            return (2, format!("{}: no file written: {e}", input.label), text);
-        }
-    }
     if !a.dry_run {
         if let Some(p) = out_path(a, many, name) {
             let n = out.pieces.len();
+            if n > 1 && is_stdout(&p) {
+                return (2, format!("{}: the input holds {n} files, which cannot all go to stdout; give -o a file or folder", input.label), text);
+            }
             for (i, bytes) in out.pieces.iter().enumerate() {
                 // Several files found in one input are written as NAME_001.ext, NAME_002.ext, ...
                 let target = if n > 1 { numbered(&p, i + 1) } else { p.clone() };
-                if let Err(e) = std::fs::write(&target, bytes) {
-                    return (2, format!("{}: cannot write {}: {e}", input.label, target.display()), text);
+                if let Err(e) = write_out(&target, bytes) {
+                    return (2, format!("{}: {e}", input.label), text);
                 }
             }
         }
@@ -289,9 +339,9 @@ fn write_reports(a: &Args, many: bool, name: &str, report: &Report) -> Result<()
     Ok(())
 }
 
-/// One file with `--no-repair`: the values are set and nothing else is changed.
-fn set_one(a: &Args, many: bool, input: &Source, name: &str, data: &[u8]) -> (i32, String, String) {
-    let (out, report) = edit_only(&input.label, data, a.format, &a.sets, a.atr.then(now));
+/// One file of the `set` command: the values are set and nothing else is changed.
+fn set_one(a: &Args, sets: &Sets, many: bool, input: &Source, name: &str, data: &[u8]) -> (i32, String, String) {
+    let (out, report) = set_values(&input.label, data, a.format, sets, a.atr.then(now));
     let text = report.to_text();
     if let Err(e) = write_reports(a, many, name, &report) {
         return (2, format!("{}: {e}", input.label), text);
@@ -300,12 +350,12 @@ fn set_one(a: &Args, many: bool, input: &Source, name: &str, data: &[u8]) -> (i3
         return (2, format!("{}: no file written: {}", input.label, report.fatal.unwrap_or_default()), text);
     };
     if let (false, Some(p)) = (a.dry_run, out_path(a, many, name)) {
-        if let Err(e) = std::fs::write(&p, bytes) {
-            return (2, format!("{}: cannot write {}: {e}", input.label, p.display()), text);
+        if let Err(e) = write_out(&p, &bytes) {
+            return (2, format!("{}: {e}", input.label), text);
         }
     }
     let n = report.issues.iter().filter(|i| i.action == Action::Edited).count();
-    (0, format!("{}: not repaired; {n} value(s) changed", input.label), text)
+    (0, format!("{}: {n} value(s) changed", input.label), text)
 }
 
 const INSPECT_USAGE: &str = "\
@@ -791,26 +841,30 @@ fn main() -> ExitCode {
                 "export" => return export_main(argv.split_off(1)),
                 "split" => return split_main(argv.split_off(1)),
                 "merge" => return merge_main(argv.split_off(1)),
+                "set" => return run(argv.split_off(1), true),
                 "repair" => {
                     argv.remove(0);
-                    return real_main(argv);
+                    return run(argv, false);
                 }
                 _ => {}
             }
         }
     }
-    real_main(argv)
+    run(argv, false)
 }
 
-fn real_main(argv: Vec<String>) -> ExitCode {
-    let a = match parse_args(argv) {
+/// `repair` (the default command), or `set`.
+fn run(argv: Vec<String>, set_only: bool) -> ExitCode {
+    let usage = if set_only { SET_USAGE } else { USAGE };
+    let command = if set_only { "stdf-tools set" } else { "stdf-tools" };
+    let a = match parse_args(argv, set_only) {
         Ok(a) => a,
         Err(e) => {
             if e.is_empty() {
-                println!("{USAGE}");
+                println!("{usage}");
                 return ExitCode::SUCCESS;
             }
-            eprintln!("stdf-tools: {e}\n\n{USAGE}");
+            eprintln!("{command}: {e}\n\n{usage}");
             return ExitCode::from(2);
         }
     };
@@ -834,7 +888,12 @@ fn real_main(argv: Vec<String>) -> ExitCode {
             }
         }
     }
-    if many && a.sets.sets_wafer_id() {
+    let to_stdout = a.output.as_ref().is_some_and(|o| is_stdout(o));
+    if many && to_stdout {
+        eprintln!("stdf-tools: -o - takes one input; this zip archive holds several");
+        return ExitCode::from(2);
+    }
+    if many && a.sets.as_ref().is_some_and(Sets::sets_wafer_id) {
         eprintln!("stdf-tools: a wafer ID cannot be set in several files at once");
         return ExitCode::from(2);
     }
@@ -860,7 +919,12 @@ fn real_main(argv: Vec<String>) -> ExitCode {
     let mut worst = 0;
     for (_, (code, line, text)) in &res {
         worst = worst.max(*code);
-        println!("{line}");
+        // Stdout carries the file when -o is "-".
+        if to_stdout {
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
+        }
         if !a.quiet && a.report.is_none() && !many {
             eprintln!("{text}");
         }

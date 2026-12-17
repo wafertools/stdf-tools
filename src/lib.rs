@@ -108,7 +108,6 @@ fn finish(recs: Vec<record::Rec>, data: &[u8], order: record::Order, same: Forma
         let from = if i == 0 { 0 } else { starts[i] };
         let until = starts.get(i + 1).copied().unwrap_or(u64::MAX);
         let mut opts = opts.clone();
-        opts.to = Some(opts.to.unwrap_or(same));
         opts.earlier.extend(report.issues[..read].iter().filter(|x| x.action.changes_file() && (from..until).contains(&x.at.unwrap_or(0))).map(|x| (x.action, x.rec.clone(), x.field.clone())));
         let mut recs = check::repair(g, data, order, &opts, report);
         // Records ATDF cannot hold are left out here rather than when writing, so that the records kept for viewing
@@ -159,9 +158,6 @@ pub fn repair_bytes(name: &str, data: &[u8], format: Option<Format>, opts: &Opti
         }
         Ok((recs, order)) => {
             let (pieces, groups) = finish(recs, data, order, format, opts, &mut report);
-            if report.fatal.is_some() {
-                return Outcome::failed(report);
-            }
             // The output must never differ from the input without the report saying so.
             let explained = report.issues.iter().any(|i| i.action.changes_file() || i.action == report::Action::Normalised);
             if !explained && pieces.len() == 1 && opts.to.map(|t| t == format).unwrap_or(true) && pieces[0] != data {

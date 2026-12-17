@@ -110,8 +110,20 @@ pub struct Source {
 }
 
 impl Source {
+    fn is_stdin(&self) -> bool {
+        self.path.as_os_str() == "-"
+    }
+
     pub fn read(&self) -> Result<Vec<u8>, String> {
         match self.entry {
+            None if self.is_stdin() => {
+                let mut data = Vec::new();
+                std::io::stdin().lock().read_to_end(&mut data).map_err(|e| format!("cannot read: {e}"))?;
+                if is_zip(&data) {
+                    return Err("a zip archive cannot be read from stdin; give its path".into());
+                }
+                Ok(data)
+            }
             None => std::fs::read(&self.path).map_err(|e| format!("cannot read: {e}")),
             Some(i) => {
                 let f = std::fs::File::open(&self.path).map_err(|e| format!("cannot read: {e}"))?;
@@ -128,6 +140,11 @@ impl Source {
 pub fn sources(paths: &[PathBuf]) -> (Vec<Source>, Vec<String>) {
     let (mut out, mut notes) = (Vec::new(), Vec::new());
     for p in paths {
+        // "-" is stdin; a file of that name is given as "./-".
+        if p.as_os_str() == "-" {
+            out.push(Source { label: "stdin".into(), name: "stdin".into(), path: p.clone(), entry: None });
+            continue;
+        }
         let label = p.display().to_string();
         let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| label.clone());
         let plain = Source { label: label.clone(), name, path: p.clone(), entry: None };

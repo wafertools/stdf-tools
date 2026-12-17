@@ -3,6 +3,20 @@
 All notable changes to stdf-tools: the command line program, the web page and the desktop app. The page and the desktop
 app run the same engine, so a change to repair, conversion, editing or export applies to both.
 
+## 0.4.0 (2026-12-17)
+
+### Added
+
+- **`stdf-tools set`** (command line): `stdf-tools set mir.lot_id=ABC132 in.stdf -o out.stdf` changes lot and wafer values
+  without repairing the file.
+- **Pipes** (command line): `repair`, `set` and `inspect` read stdin when the input is `-`, and `repair` and `set` write
+  to stdout with `-o -`, with the report on stderr.
+
+### Removed
+
+- **`--set`, `--wafer` and `--no-repair` on the repair command.** Use `stdf-tools set`, which takes `--wafer`. To set
+  values in a damaged file, pipe the repair into it: `stdf-tools repair in.stdf -o - | stdf-tools set ... - -o out.stdf`.
+
 ## 0.3.0 (2026-12-17)
 
 ### Added

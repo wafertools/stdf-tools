@@ -5,7 +5,7 @@ Tools for STDF and ATDF test data files, as a command-line program, a web page a
 - **Inspect:** whether a file is valid, what is wrong with it, and what it holds: lot, wafers, bins and tests.
 - **Repair:** fix incomplete or invalid files, with a report of every problem and what was done.
 - **Convert:** STDF to ATDF and back.
-- **Set values:** lot and wafer fields such as the lot ID, by name (command line).
+- **Set values:** change lot and wafer fields such as the lot ID by name (command line).
 - **Export:** parts, test results, bins, wafers and lots as CSV tables.
 - **Split and merge:** one complete file for each wafer or test head, or the files of one lot as one file.
 - **Records:** read, search and edit records one by one (web page and desktop app).
@@ -17,6 +17,7 @@ On the command line (see [Installing the command line program](#installing-the-c
 
 ```
 stdf-tools inspect in.stdf
+stdf-tools set mir.lot_id=ABC132 in.stdf -o out.stdf
 stdf-tools repair in.stdf -o out.stdf --report report.txt
 stdf-tools lot1.stdf lot2.atdf.gz -o fixed/ -j 8          # no command means repair
 stdf-tools in.atdf --to stdf -o out.stdf
@@ -128,9 +129,6 @@ With several inputs the exit code is the highest of them. `--dry-run` reports wi
     --drop-unknown    drop record types the spec does not define
     --drop-unclosed-parts  drop a part that has no PRR, instead of closing it with a placeholder PRR
     --add-summaries   add HBR, SBR and TSR records, counted from the parts and results, when the file has none
-    --set REC.FIELD=VALUE  set a lot or wafer value (see Setting lot and wafer values)
-    --wafer ID        the wafer that wir and wrr values are for
-    --no-repair       with --set, change only those values
 -j, --jobs N          files repaired at the same time
 -q, --quiet           one line per file
 ```
@@ -151,52 +149,50 @@ the number is reported.
 
 ## Setting lot and wafer values
 
-`--set RECORD.FIELD=VALUE` changes a value in the file while it is repaired or converted. Repeat it for more values. It
-works on STDF and ATDF files, and needs `-o` (or `--dry-run` to see the report without writing).
+`stdf-tools set` changes lot and wafer values in STDF and ATDF files. Each value is given as `RECORD.FIELD=VALUE`, and
+only the named values change: the file is not repaired.
+
+```
+stdf-tools set mir.lot_id=ABC132 mir.job_nam=TP763 in.stdf -o out.stdf
+```
 
 ### Examples
-
-Correct the lot ID and job name:
-
-```
-stdf-tools in.stdf --set mir.lot_id=ABC132 --set mir.job_nam=TP763 -o out.stdf
-```
-
-Change only those values, without repairing anything else:
-
-```
-stdf-tools in.stdf --no-repair --set mir.lot_id=ABC132 -o out.stdf
-```
 
 Give a single-wafer file its wafer ID, adding the wafer records if it has none:
 
 ```
-stdf-tools in.stdf --set wir.wafer_id=ABC132-06 -o out.stdf
+stdf-tools set wir.wafer_id=ABC132-06 in.stdf -o out.stdf
 ```
 
 Rename one wafer of a file that holds several (`inspect` lists the IDs):
 
 ```
 stdf-tools inspect lot.stdf
-stdf-tools lot.stdf --wafer W05 --set wir.wafer_id=ABC132-05 -o out.stdf
+stdf-tools set --wafer W05 wir.wafer_id=ABC132-05 lot.stdf -o out.stdf
 ```
 
 Set values that hold spaces, and a time:
 
 ```
-stdf-tools in.atdf --set "mir.oper_nam=J Smith" --set "mir.start_t=2020-01-31 08:30:00" -o out.atdf
+stdf-tools set "mir.oper_nam=J Smith" "mir.start_t=2020-01-31 08:30:00" in.atdf -o out.atdf
 ```
 
 Set the lot ID in every file of a folder, writing the results to another folder:
 
 ```
-stdf-tools lot/*.stdf --set mir.lot_id=ABC132 -o fixed/
+stdf-tools set mir.lot_id=ABC132 lot/*.stdf -o fixed/
 ```
 
 Set the orientation in the wafer configuration (the file must already have a WCR):
 
 ```
-stdf-tools in.stdf --set wcr.wf_flat=D --set wcr.pos_x=R --set wcr.pos_y=U -o out.stdf
+stdf-tools set wcr.wf_flat=D wcr.pos_x=R wcr.pos_y=U in.stdf -o out.stdf
+```
+
+Repair a damaged file and then set a value, without writing a file in between:
+
+```
+stdf-tools repair in.stdf -o - | stdf-tools set mir.lot_id=ABC132 - -o out.stdf
 ```
 
 ### Records and common fields
@@ -220,8 +216,7 @@ Any field of these records can be set, under its STDF name, in ATDF files too.
 - If a value cannot be set, or the file has no such record, no file is written and the exit code is 2.
 - **Missing wafer records:** a file with none gets a WIR and a WRR around its parts when a `wir` or `wrr` value is set.
   The WIR takes the MIR's start time, the WRR takes the MRR's finish time and the number of parts, and its other counts
-  are marked missing until set. The parts must be on one head, and `--no-synthesise` turns this off. No other record is
-  created for `--set`.
+  are marked missing until set. The parts must be on one head. No other record is created.
 - **Several wafers:** `--wafer ID` says which one the `wir` and `wrr` values are for. The ID must match exactly,
   including case.
 - **Wafer ID:** it is held in both WIR and WRR, so setting it in one sets both. It cannot be set in several input files
@@ -229,13 +224,25 @@ Any field of these records can be set, under its STDF name, in ATDF files too.
 - A file with more than one of another record (two SDRs, say) cannot have that record's values set by name.
 - The report lists each value changed, and an audit trail record names the fields, unless `--no-atr` is given.
 
-### Without repairing
+### What is changed
 
-With `--no-repair` only the named values change (and wafer records are added if needed, as above): every other record is
-copied byte for byte, and nothing else is checked. The exit code is 0, or 2 when nothing was written. It cannot be used
-with `--to` or the repair options, and a compressed input is written decompressed. The file must be in a state to be
-edited, or `stdf-tools` says to repair it: every STDF record readable by its length, every ATDF line a record with `|`
-as separator, and the changed records free of errors.
+`set` copies every record it does not change byte for byte, and checks nothing else. Wafer records are added if needed,
+as above. The exit code is 0, or 2 when no file was written. A compressed input is written decompressed. The file must
+be in a state to be edited, or `set` says to repair it first: every STDF record readable by its length, every ATDF line a
+record with `|` as separator, and the changed records free of errors.
+
+## Pipes
+
+`repair`, `set` and `inspect` read a file from stdin when the input is `-`, and `repair` and `set` write it to stdout
+with `-o -`. The report and summary then go to stderr, so that stdout holds only the file. Compressed input is read as
+usual; a zip archive needs its path. Each command in a pipe adds its own audit trail record when it changes the file.
+
+```
+stdf-tools repair in.stdf -o - | stdf-tools set mir.lot_id=ABC132 - -o - | stdf-tools inspect -
+```
+
+`repair` exits 1 when it repaired something, which a shell with `set -o pipefail` reports as the pipe's status. Windows
+PowerShell before 7.4 alters binary data in a pipe: use Command Prompt or a newer PowerShell.
 
 ## Inspecting a file
 

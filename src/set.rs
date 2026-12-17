@@ -1,10 +1,9 @@
 //! Change lot and wafer values by record and field name, such as MIR.LOT_ID.
 //!
-//! The values are checked and written by the record editor (`edit`). They are applied either to the records of a repair,
-//! just before its audit record is made, or with `edit_only` to a file as it stands, where every other record is copied
-//! byte for byte.
+//! The values are checked and written by the record editor (`edit`), in a file as it stands: every record that is not
+//! changed is copied byte for byte.
 
-use crate::edit::{add_to_report, change_in, patch, Change, Edit, Note};
+use crate::edit::{add_to_report, patch, Change, Edit};
 use crate::record::{decode, latin1, Order, Rec, Val};
 use crate::report::{Action, Report, Severity};
 use crate::{atdf, check, stdf, Format};
@@ -204,43 +203,7 @@ fn of_part(name: &str) -> bool {
     matches!(name, "PIR" | "PRR" | "PTR" | "MPR" | "FTR")
 }
 
-/// Set the values on the records of a file being repaired. `format` is the format the file will be written in. A missing
-/// WIR/WRR pair is added only if `may_add`.
-pub(crate) fn apply(recs: &mut Vec<Rec>, sets: &Sets, order: Order, format: Format, may_add: bool, rep: &mut Report) -> Result<(), String> {
-    let mut parts = BTreeMap::new();
-    for ((head, _), n) in recs.iter().filter(|r| !r.dead).flat_map(|r| r.prr_tally()) {
-        *parts.entry(head).or_insert(0) += n;
-    }
-    let has_wafer = recs.iter().any(|r| !r.dead && (r.is("WIR") || r.is("WRR")));
-    if let (true, Some((head, n))) = (may_add, sets.missing_pair(has_wafer, &parts)?) {
-        let times = sets.times(recs.iter().filter(|r| !r.dead), order);
-        let [wir, wrr] = new_pair(head, n, times);
-        // A stretch of clean parts held as one record counts as the parts it holds.
-        let holds_parts = |r: &Rec| r.run.is_some() || of_part(r.kind());
-        if let (Some(first), Some(last)) = (recs.iter().position(holds_parts), recs.iter().rposition(holds_parts)) {
-            recs.insert(last + 1, wrr);
-            recs.insert(first, wir);
-            report_pair(n, times, rep);
-        }
-    }
-    let found: Vec<(usize, Rec)> = recs.iter().enumerate().filter(|(_, r)| !r.dead && wanted(r)).map(|(i, r)| (i, r.unpacked(order).into_owned())).collect();
-    let mut notes: Vec<(Note, u64)> = Vec::new();
-    for e in sets.resolve(&found)? {
-        let mut rec = recs[e.index].unpacked(order).into_owned();
-        let (old, new) = change_in(&mut rec, &e.field, &e.change, format).map_err(|m| format!("{}.{}: {m}", rec.name(), e.field))?;
-        if old == new {
-            continue;
-        }
-        let at = rec.at;
-        notes.push((Note { record: rec.name(), field: Some(e.field), old, new, at: (!rec.synthesised).then_some(at), action: Action::Edited, index: 0, old_index: e.index }, at));
-        recs[e.index] = rec;
-    }
-    let notes: Vec<Note> = notes.into_iter().map(|n| n.0).collect();
-    add_to_report(&notes, rep);
-    Ok(())
-}
-
-const REPAIR_FIRST: &str = "leave out --no-repair to repair it";
+const REPAIR_FIRST: &str = "repair it first";
 
 /// The byte order of an STDF file whose records can all be found from their lengths.
 fn framed(data: &[u8]) -> Result<Order, String> {
@@ -383,7 +346,7 @@ fn add_pair(data: &[u8], format: Format, order: Order, sets: &Sets, has_wafer: b
 
 /// Set the values in a file without repairing it. Every record that is not changed is copied as it is. With `audit` an
 /// ATR that names the changed fields is added after the FAR.
-pub fn edit_only(name: &str, data: &[u8], format: Option<Format>, sets: &Sets, audit: Option<u32>) -> (Option<Vec<u8>>, Report) {
+pub fn set_values(name: &str, data: &[u8], format: Option<Format>, sets: &Sets, audit: Option<u32>) -> (Option<Vec<u8>>, Report) {
     let format = format.unwrap_or_else(|| crate::detect_format(data));
     let mut report = Report::new(name, format.label());
     match edited(data, format, sets, audit, &mut report) {

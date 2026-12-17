@@ -188,31 +188,31 @@ network.</p>
 
 <section id="set">
 <h2>Setting values on the command line</h2>
-<p>The <code>stdf-tools</code> command-line program sets lot and wafer values by name with
-<code>--set RECORD.FIELD=VALUE</code>, on STDF and ATDF files. Repeat it for more values, and give the new file with
-<code>-o</code>.</p>
-<p>Correct the lot ID and job name, repairing the file at the same time:</p>
-<pre><code>stdf-tools in.stdf --set mir.lot_id=ABC132 --set mir.job_nam=TP763 -o out.stdf</code></pre>
-<p>Change only that value and leave everything else as it is:</p>
-<pre><code>stdf-tools in.stdf --no-repair --set mir.lot_id=ABC132 -o out.stdf</code></pre>
+<p><code>stdf-tools set</code> changes lot and wafer values in STDF and ATDF files. Give each value as
+<code>RECORD.FIELD=VALUE</code>, and the new file with <code>-o</code>. Only the named values change.</p>
+<p>Correct the lot ID and job name:</p>
+<pre><code>stdf-tools set mir.lot_id=ABC132 mir.job_nam=TP763 in.stdf -o out.stdf</code></pre>
 <p>Give a single-wafer file its wafer ID:</p>
-<pre><code>stdf-tools in.stdf --set wir.wafer_id=ABC132-06 -o out.stdf</code></pre>
+<pre><code>stdf-tools set wir.wafer_id=ABC132-06 in.stdf -o out.stdf</code></pre>
 <p>Rename one wafer of a file that holds several. <code>stdf-tools inspect lot.stdf</code> lists the IDs:</p>
-<pre><code>stdf-tools lot.stdf --wafer W05 --set wir.wafer_id=ABC132-05 -o out.stdf</code></pre>
+<pre><code>stdf-tools set --wafer W05 wir.wafer_id=ABC132-05 lot.stdf -o out.stdf</code></pre>
 <p>Values with spaces are quoted, and a time is written as below:</p>
-<pre><code>stdf-tools in.atdf --set "mir.oper_nam=J Smith" --set "mir.start_t=2020-01-31 08:30:00" -o out.atdf</code></pre>
+<pre><code>stdf-tools set "mir.oper_nam=J Smith" "mir.start_t=2020-01-31 08:30:00" in.atdf -o out.atdf</code></pre>
 <p>Set the lot ID in several files at once:</p>
-<pre><code>stdf-tools lot/*.stdf --set mir.lot_id=ABC132 -o fixed/</code></pre>
+<pre><code>stdf-tools set mir.lot_id=ABC132 lot/*.stdf -o fixed/</code></pre>
+<p>Repair a damaged file, then set a value. <code>-</code> stands for stdin or stdout:</p>
+<pre><code>stdf-tools repair in.stdf -o - | stdf-tools set mir.lot_id=ABC132 - -o out.stdf</code></pre>
 <ul>
   <li>Values can be set in the MIR, MRR, WIR, WRR, WCR and SDR records. Names may be in either case.</li>
   <li>A file with no wafer records gets them when a <code>wir</code> or <code>wrr</code> value is set, if its parts are on
     one test head. Their start and finish times are the lot's.</li>
   <li>No other missing record is created. If a value cannot be set, no file is written.</li>
+  <li>A damaged file is refused: repair it first.</li>
   <li>Each value is checked against its field, but not against the rest of the file.</li>
   <li>An audit trail record names the changed fields, unless <code>--no-atr</code> is given.</li>
 </ul>
 <p>The <a href="https://github.com/wafertools/stdf-tools#setting-lot-and-wafer-values">full description</a> lists the
-common fields and every rule. <code>stdf-tools --help</code> lists the options.</p>
+common fields and every rule. <code>stdf-tools set --help</code> lists the options.</p>
 </section>
 
 <section id="limits">
