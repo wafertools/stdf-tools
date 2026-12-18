@@ -57,7 +57,7 @@ impl Table {
     pub fn columns(self) -> &'static [&'static str] {
         match self {
             Table::Parts => &["file", "lot_id", "wafer_id", "head", "site", "part_seq", "part_id", "x", "y", "hard_bin", "soft_bin", "result", "abnormal_end", "part_flg", "num_test", "test_time_ms", "written_by_tool"],
-            Table::Results => &["file", "part_seq", "head", "site", "test_num", "test_type", "test_name", "test_text", "result_index", "result", "units", "lo_limit", "hi_limit", "passed", "test_flg", "parm_flg", "written_by_tool"],
+            Table::Results => &["file", "part_seq", "head", "site", "test_num", "test_type", "test_name", "test_text", "result_index", "result", "units", "lo_limit", "hi_limit", "passed", "test_flg", "parm_flg", "result_usable", "written_by_tool"],
             Table::Bins => &["file", "bin_type", "head", "site", "bin_num", "bin_name", "pass_fail", "stated_parts", "counted_parts", "written_by_tool"],
             Table::Wafers => &["file", "lot_id", "wafer_id", "head", "site_group", "start_time", "finish_time", "parts_counted", "good_counted", "parts_stated", "good_stated", "retest_stated", "aborted_stated", "functional_stated", "fabwf_id", "frame_id", "mask_id", "written_by_tool"],
             Table::Lots => &["file", "lot_id", "sublot_id", "part_type", "job_name", "job_rev", "node_name", "tester_type", "operator", "exec_type", "exec_version", "test_code", "test_temp", "setup_time", "start_time", "finish_time", "disposition", "written_by_tool"],
@@ -394,6 +394,10 @@ pub fn export_records(recs: &[Rec], data: &[u8], order: Order, marked: &HashSet<
                     }
                 }
                 let flagged = flagged || pir_flag;
+                // The spec says a result is useful only when TEST_FLG bits 0-5 and PARM_FLG bits 0-2 are all zero (STDF V4 p.47).
+                // The value is written as stored either way; this column says whether to use it. An FTR has no value to judge.
+                let pflg = r.u("PARM_FLG").unwrap_or(0);
+                let usable = if kind == "FTR" { String::new() } else { flag(tflg & 0x3F == 0 && pflg & 0x07 == 0) };
                 let results: Vec<String> = match kind {
                     "PTR" => vec![if tflg & 0x12 == 0 { match r.get("RESULT") { Some(Val::R(v)) => real(*v), _ => String::new() } } else { String::new() }],
                     "MPR" => match r.get("RTN_RSLT") {
@@ -406,7 +410,7 @@ pub fn export_records(recs: &[Rec], data: &[u8], order: Order, marked: &HashSet<
                     out.row(Table::Results, &[
                         file_s.clone(), seq.clone(), site.0.to_string(), site.1.to_string(), num_t.to_string(), kind.to_string(),
                         names.get(&num_t).cloned().unwrap_or_default(), text(r, "TEST_TXT"), i.to_string(), res, d.units.clone(), d.lo.clone(), d.hi.clone(), passed.to_string(),
-                        tflg.to_string(), num(r.u("PARM_FLG")), flag(flagged),
+                        tflg.to_string(), num(r.u("PARM_FLG")), usable.clone(), flag(flagged),
                     ])?;
                 }
             }

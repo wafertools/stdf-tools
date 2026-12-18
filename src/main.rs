@@ -34,6 +34,8 @@ usage: stdf-tools [repair] INPUT... [-o OUTPUT|DIR] [options]
 
 An INPUT of - is read from stdin. With -o - the report and summary go to stderr.
 
+An output file is never one of the inputs: give -o a different folder.
+
 exit status: 0 clean, 1 something was repaired or flagged, 2 a file could not be recovered";
 
 const SET_USAGE: &str = "\
@@ -192,6 +194,15 @@ fn write_out(p: &Path, bytes: &[u8]) -> Result<(), String> {
     };
     done.map_err(|e| format!("cannot write {}: {e}", if is_stdout(p) { "stdout".into() } else { p.display().to_string() }))
 }
+
+/// Whether writing `target` would replace one of the `inputs` (the same file, however each path is spelled). A file that
+/// does not exist yet cannot be an input.
+fn clobbers(inputs: &[PathBuf], target: &Path) -> bool {
+    let Ok(t) = std::fs::canonicalize(target) else { return false };
+    inputs.iter().any(|i| i.as_os_str() != "-" && std::fs::canonicalize(i).is_ok_and(|c| c == t))
+}
+
+const CLOBBER_HELP: &str = "give -o a folder other than the one the inputs are in, so that an input is never replaced";
 
 fn out_path(a: &Args, many: bool, name: &str) -> Option<PathBuf> {
     let o = a.output.as_ref()?;
@@ -687,6 +698,11 @@ fn split_main(args: Vec<String>) -> ExitCode {
                 Ok(outs) => {
                     for o in outs {
                         let name = unique(&mut used, &o.name);
+                        if clobbers(&inputs, &dir.join(&name)) {
+                            eprintln!("{}: {name} is one of the inputs and was not written; {CLOBBER_HELP}", p.label);
+                            worst = 2;
+                            continue;
+                        }
                         if let Err(e) = std::fs::write(dir.join(&name), &o.bytes) {
                             eprintln!("{}: cannot write {name}: {e}", p.label);
                             worst = 2;
@@ -819,6 +835,10 @@ fn merge_main(args: Vec<String>) -> ExitCode {
         Some(o) => o,
         None => unreachable!("checked above"),
     };
+    if clobbers(&inputs, &target) {
+        eprintln!("stdf-tools merge: {} is one of the inputs and would be replaced; {CLOBBER_HELP}", target.display());
+        return ExitCode::from(2);
+    }
     if let Err(e) = std::fs::write(&target, &merged.bytes) {
         eprintln!("stdf-tools merge: cannot write {}: {e}", target.display());
         return ExitCode::from(2);
@@ -900,6 +920,16 @@ fn run(argv: Vec<String>, set_only: bool) -> ExitCode {
     // Two inputs with one name (from two folders, say) must not write over each other.
     let mut used = std::collections::HashSet::new();
     let names: Vec<String> = inputs.iter().map(|i| unique(&mut used, &out_name(i, a.to))).collect();
+    if !a.dry_run && !to_stdout {
+        for n in &names {
+            if let Some(p) = out_path(&a, many, n) {
+                if clobbers(&a.inputs, &p) {
+                    eprintln!("stdf-tools: {} is one of the inputs and would be replaced; {CLOBBER_HELP}", p.display());
+                    return ExitCode::from(2);
+                }
+            }
+        }
+    }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|s| {

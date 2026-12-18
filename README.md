@@ -296,7 +296,7 @@ Each input writes one file for each table, named `NAME.parts.csv`, `NAME.results
 | Table     | One row for each | Main columns                                                                                 |
 | --------- | ---------------- | -------------------------------------------------------------------------------------------- |
 | `parts`   | part             | lot, wafer, head, site, part number in the file, part ID, x, y, hard and soft bin, pass or fail, test time |
-| `results` | test result      | part number, head, site, test number, type, name, text, result, units, limits, pass or fail, flags |
+| `results` | test result      | part number, head, site, test number, type, name, text, result, units, limits, pass or fail, flags, whether the result is usable |
 | `bins`    | bin              | hard or soft, head, site, number, name, pass or fail, the count the file states and the count measured |
 | `wafers`  | wafer            | lot, wafer, head, start and finish, parts and good parts counted and as the file states them |
 | `lots`    | lot              | the lot, part type, job, tester and operator fields, start and finish times, disposition         |
@@ -309,7 +309,9 @@ A row that holds a value the repair wrote (a placeholder, a default, a count it 
 `true`, so a placeholder is never mistaken for a measurement. Nothing else is converted: results are as the file stores them,
 a value the spec marks as missing is an empty cell, and times are the tester's local time with no time zone. When a test's
 later results leave out limits or units, the ones its first result stated are used (STDF V4 p.45). Test names come from the
-TSR; `test_text` is the PTR's own text.
+TSR; `test_text` is the PTR's own text. `result_usable` is `true` when the result's flags allow its value to be used
+(TEST_FLG bits 0-5 and PARM_FLG bits 0-2 clear, STDF V4 p.47); filter on it to leave out results flagged as alarmed,
+unreliable, timed out, aborted or not executed. It is empty for FTR rows.
 
 Results are written as they are read, so a very large file does not need its whole results table in memory.
 

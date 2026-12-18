@@ -194,3 +194,20 @@ fn a_multi_result_record_gives_a_row_for_each_value() {
     assert!(mp.iter().all(|r| r[1] == "1" && r[4] == "500" && r[7] == "multi"));
     assert_eq!(rows.iter().filter(|r| r[5] == "PTR").count(), 8);
 }
+
+#[test]
+fn result_usable_follows_the_flags_the_spec_names() {
+    // A clean file's results are all usable.
+    let (t, _) = tables("valid.stdf");
+    let c = column(&Table::Results, &t["results"], "result_usable");
+    assert!(t["results"][1..].iter().all(|r| r[c] == "true"));
+    // A result whose value was not a number is marked invalid, and so is not usable; the value itself is not changed.
+    let (t, _) = tables("nan_result.stdf");
+    let c = column(&Table::Results, &t["results"], "result_usable");
+    let f = column(&Table::Results, &t["results"], "test_flg");
+    for r in &t["results"][1..] {
+        let flg: u64 = r[f].parse().unwrap();
+        assert_eq!(r[c] == "true", flg & 0x3F == 0, "{r:?}");
+    }
+    assert!(t["results"][1..].iter().any(|r| r[c] == "false"), "no unusable result found");
+}

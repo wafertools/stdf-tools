@@ -3,6 +3,20 @@
 All notable changes to stdf-tools: the command line program, the web page and the desktop app. The page and the desktop
 app run the same engine, so a change to repair, conversion, editing or export applies to both.
 
+## Unreleased
+
+### Added
+
+- **`result_usable` column** in the results table: `true` when the result's flags allow its value to be used (TEST_FLG
+  bits 0-5 and PARM_FLG bits 0-2 all clear, STDF V4 p.47), `false` otherwise, and empty for FTR rows, which have no
+  value. The `result` value is written as the file stores it either way.
+
+### Changed
+
+- **Inputs are never replaced** (command line): `repair`, `set`, `split` and `merge` refuse to write a file that is
+  one of their inputs, whether `-o` names that file or a folder that holds it. Nothing is written and the exit status
+  is 2. Give `-o` a different folder. `--dry-run` is unaffected.
+
 ## 0.4.0 (2026-12-17)
 
 ### Added
