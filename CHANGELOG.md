@@ -3,13 +3,14 @@
 All notable changes to stdf-tools: the command line program, the web page and the desktop app. The page and the desktop
 app run the same engine, so a change to repair, conversion, editing or export applies to both.
 
-## Unreleased
+## 0.4.1 (2026-12-18)
 
 ### Added
 
 - **`result_usable` column** in the results table: `true` when the result's flags allow its value to be used (TEST_FLG
   bits 0-5 and PARM_FLG bits 0-2 all clear, STDF V4 p.47), `false` otherwise, and empty for FTR rows, which have no
-  value. The `result` value is written as the file stores it either way.
+  value. The `result` value is written as the file stores it either way. The web page and the desktop app have the same
+  column in their exported tables.
 
 ### Changed
 
